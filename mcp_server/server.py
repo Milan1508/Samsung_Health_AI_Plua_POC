@@ -16,6 +16,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from fastmcp import FastMCP
+
 from mcp_server.schemas import (
     DailySleepRecord,
     SleepSummaryResponse,
@@ -23,22 +25,13 @@ from mcp_server.schemas import (
     HRVTrendResponse,
     AnomalyItem,
     AnomalyDetectionResponse,
+    DailyReadinessRecord,
+    DailyReadinessSnapshotResponse,
+    UserContextEntry,
+    RecentUserContextResponse,
 )
 
-# Optional FastMCP import with graceful fallback if running test mode before fastmcp installed
-try:
-    from fastmcp import FastMCP
-    mcp = FastMCP("WearableTelemetry")
-except ImportError:
-    # Lightweight mock decorator for offline execution / testing without fastmcp installed
-    class MockFastMCP:
-        def __init__(self, name: str):
-            self.name = name
-        def tool(self):
-            def decorator(func):
-                return func
-            return decorator
-    mcp = MockFastMCP("WearableTelemetry")
+mcp = FastMCP("WearableTelemetry")
 
 
 def get_db_path() -> str:
@@ -336,6 +329,103 @@ def detect_biometric_anomalies(z_threshold: float = 1.5) -> AnomalyDetectionResp
         anomalous_dates=sorted(list(anomalous_dates_set)),
         anomalies=anomalies,
     )
+
+
+@mcp.tool()
+def get_daily_readiness_snapshot(days: int = 7) -> DailyReadinessSnapshotResponse:
+    """
+    Retrieves recent Galaxy AI Energy Score, daily step count, active calories,
+    and nocturnal SpO2 averages over the most recent N days.
+
+    Args:
+        days: Number of recent days to summarize (default: 7, max: 30)
+    """
+    days = max(1, min(days, 30))
+    conn = get_ro_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT date, energy_score, step_count, active_calories, spo2_avg
+            FROM daily_biometrics
+            ORDER BY date DESC
+            LIMIT ?;
+        """, (days,))
+        rows = list(reversed(cursor.fetchall()))
+    finally:
+        conn.close()
+
+    if not rows:
+        return DailyReadinessSnapshotResponse(
+            days_analyzed=0,
+            start_date=None,
+            end_date=None,
+            records=[],
+            avg_energy_score=0.0,
+            avg_step_count=0.0,
+            avg_active_calories=0.0,
+            avg_spo2_avg=0.0,
+        )
+
+    records = [
+        DailyReadinessRecord(
+            date=r["date"],
+            energy_score=round(float(r["energy_score"]), 1),
+            step_count=round(float(r["step_count"]), 0),
+            active_calories=round(float(r["active_calories"]), 1),
+            spo2_avg=round(float(r["spo2_avg"]), 1),
+        )
+        for r in rows
+    ]
+    n = len(records)
+    return DailyReadinessSnapshotResponse(
+        days_analyzed=n,
+        start_date=records[0].date,
+        end_date=records[-1].date,
+        records=records,
+        avg_energy_score=round(sum(x.energy_score for x in records) / n, 1),
+        avg_step_count=round(sum(x.step_count for x in records) / n, 0),
+        avg_active_calories=round(sum(x.active_calories for x in records) / n, 1),
+        avg_spo2_avg=round(sum(x.spo2_avg for x in records) / n, 1),
+    )
+
+
+@mcp.tool()
+def get_recent_user_context(limit: int = 5) -> RecentUserContextResponse:
+    """
+    Retrieves the most recent user lifestyle and stress check-in notes stored in
+    user_context_memory (read-only).
+
+    Args:
+        limit: Maximum number of recent context entries to return (default: 5, max: 20)
+    """
+    limit = max(1, min(limit, 20))
+    conn = get_ro_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, timestamp, date, event_type, trigger_reason,
+                   user_response, context_summary
+            FROM user_context_memory
+            ORDER BY id DESC
+            LIMIT ?;
+        """, (limit,))
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
+
+    entries = [
+        UserContextEntry(
+            id=int(r["id"]),
+            timestamp=str(r["timestamp"]),
+            date=str(r["date"]),
+            event_type=str(r["event_type"]),
+            trigger_reason=str(r["trigger_reason"]),
+            user_response=str(r["user_response"]),
+            context_summary=str(r["context_summary"]),
+        )
+        for r in rows
+    ]
+    return RecentUserContextResponse(entries_returned=len(entries), entries=entries)
 
 
 def run_standalone_test():
