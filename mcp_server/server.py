@@ -4,31 +4,40 @@ FastMCP Server exposing read-only biometric telemetry tools.
 Strictly adheres to read-only SQLite URI (mode=ro).
 """
 
-import os
-import sys
+import json
 import math
+import os
 import sqlite3
-from typing import List, Optional
+import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import List, Optional
+
+from fastmcp import FastMCP
 
 # Add project root to sys.path so schemas can be imported whether run directly or via module
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastmcp import FastMCP
-
 from mcp_server.schemas import (
-    DailySleepRecord,
-    SleepSummaryResponse,
-    DailyHRVRecord,
-    HRVTrendResponse,
-    AnomalyItem,
     AnomalyDetectionResponse,
+    AnomalyItem,
+    CardioStressTrendResponse,
+    DailyCardioStressRecord,
+    DailyHRVRecord,
     DailyReadinessRecord,
     DailyReadinessSnapshotResponse,
-    UserContextEntry,
+    DailySleepRecord,
+    GranularSleepRecord,
+    HRVTrendResponse,
+    HealthGoalItem,
     RecentUserContextResponse,
+    SleepGoalsAndNapsResponse,
+    SleepSummaryResponse,
+    UserContextEntry,
+    WorkoutHistoryResponse,
+    WorkoutItem,
 )
 
 mcp = FastMCP("WearableTelemetry")
@@ -220,15 +229,16 @@ def get_hrv_trend(days: int = 14) -> HRVTrendResponse:
 
 
 @mcp.tool()
-def detect_biometric_anomalies(z_threshold: float = 1.5) -> AnomalyDetectionResponse:
+def detect_biometric_anomalies(z_threshold: float = 1.5, lookback_days: int = 30) -> AnomalyDetectionResponse:
     """
-    Calculates z-scores for HRV, Resting HR, Deep Sleep, and Skin Temperature across the entire
-    30-day dataset. Flags statistically significant deviations indicating autonomic fatigue,
-    illness onset, or sleep architecture disruption.
-    
+    Calculates z-scores for HRV, Resting HR, Deep Sleep, and Skin Temperature relative
+    to full longitudinal baseline and flags anomalies in the recent lookback window.
+
     Args:
-        z_threshold: Absolute z-score cutoff for anomaly detection (default: 1.5 standard deviations)
+        z_threshold: Absolute z-score cutoff for anomaly detection (default: 1.5)
+        lookback_days: Recent days to return anomaly events for (default: 30, max: 365)
     """
+    lookback_days = max(1, min(lookback_days, 365))
     conn = get_ro_connection()
     try:
         cursor = conn.cursor()
@@ -250,7 +260,7 @@ def detect_biometric_anomalies(z_threshold: float = 1.5) -> AnomalyDetectionResp
             anomalies=[],
         )
 
-    # Calculate mean and stdev for key metrics
+    # Calculate mean and stdev across full history
     def calc_stats(values: List[float]):
         n = len(values)
         if n == 0:
@@ -259,20 +269,15 @@ def detect_biometric_anomalies(z_threshold: float = 1.5) -> AnomalyDetectionResp
         variance = sum((x - mean) ** 2 for x in values) / (n - 1) if n > 1 else 1.0
         return mean, math.sqrt(variance)
 
-    hrv_vals = [r["hrv_rmssd_ms"] for r in rows]
-    rhr_vals = [r["resting_hr_bpm"] for r in rows]
-    deep_vals = [r["deep_sleep_min"] for r in rows]
-    temp_vals = [r["skin_temp_delta_c"] for r in rows]
-
-    mean_hrv, std_hrv = calc_stats(hrv_vals)
-    mean_rhr, std_rhr = calc_stats(rhr_vals)
-    mean_deep, std_deep = calc_stats(deep_vals)
-    mean_temp, std_temp = calc_stats(temp_vals)
+    mean_hrv, std_hrv = calc_stats([r["hrv_rmssd_ms"] for r in rows])
+    mean_rhr, std_rhr = calc_stats([r["resting_hr_bpm"] for r in rows])
+    mean_deep, std_deep = calc_stats([r["deep_sleep_min"] for r in rows])
+    mean_temp, std_temp = calc_stats([r["skin_temp_delta_c"] for r in rows])
 
     anomalies: List[AnomalyItem] = []
     anomalous_dates_set = set()
 
-    for r in rows:
+    for r in rows[-lookback_days:]:
         d = r["date"]
         
         # 1. HRV RMSSD (depression is critical)
@@ -428,24 +433,183 @@ def get_recent_user_context(limit: int = 5) -> RecentUserContextResponse:
     return RecentUserContextResponse(entries_returned=len(entries), entries=entries)
 
 
+@mcp.tool()
+def get_workout_history(days: int = 14) -> WorkoutHistoryResponse:
+    """
+    Retrieves workout sessions in IST (exercise type, duration, calories, distance,
+    mean/max HR, VO2 max, and post-exercise heart rate recovery drop).
+
+    Args:
+        days: Number of recent days relative to the latest recorded workout date (default: 14, max: 60)
+    """
+    days = max(1, min(days, 60))
+    conn = get_ro_connection()
+    try:
+        cur = conn.cursor()
+        max_date_row = cur.execute("SELECT MAX(date_ist) FROM workouts;").fetchone()
+        max_date = max_date_row[0] if max_date_row and max_date_row[0] else None
+        if not max_date:
+            return WorkoutHistoryResponse(days_analyzed=days, total_workouts=0, total_workout_min=0.0, total_workout_kcal=0.0, sessions=[])
+        cutoff = (datetime.strptime(max_date, "%Y-%m-%d") - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        rows = cur.execute("""
+            SELECT date_ist, start_time_ist, exercise_name, duration_min, calories,
+                   distance_m, mean_hr, max_hr, vo2_max, recovery_hr_drop_1min
+            FROM workouts
+            WHERE date_ist >= ?
+            ORDER BY start_time_ist DESC
+            LIMIT 40;
+        """, (cutoff,)).fetchall()
+    finally:
+        conn.close()
+
+    sessions = [
+        WorkoutItem(
+            date_ist=r["date_ist"],
+            start_time_ist=r["start_time_ist"],
+            exercise_name=r["exercise_name"],
+            duration_min=float(r["duration_min"]),
+            calories=float(r["calories"]),
+            distance_m=float(r["distance_m"]),
+            mean_hr=float(r["mean_hr"] or 0.0),
+            max_hr=float(r["max_hr"] or 0.0),
+            vo2_max=float(r["vo2_max"] or 0.0),
+            recovery_hr_drop_1min=float(r["recovery_hr_drop_1min"] or 0.0),
+        )
+        for r in rows
+    ]
+    vo2s = [s.vo2_max for s in sessions if s.vo2_max > 0]
+    return WorkoutHistoryResponse(
+        days_analyzed=days,
+        total_workouts=len(sessions),
+        total_workout_min=round(sum(s.duration_min for s in sessions), 1),
+        total_workout_kcal=round(sum(s.calories for s in sessions), 1),
+        latest_vo2_max=vo2s[0] if vo2s else None,
+        sessions=sessions,
+    )
+
+
+@mcp.tool()
+def get_stress_and_cardio_trends(days: int = 14) -> CardioStressTrendResponse:
+    """
+    Retrieves daily IST stress scores, alerted stress timestamps, daytime heart rate,
+    raw HRV (RMSSD & SDNN), respiratory rate, ECG counts, breathing, mindfulness, and mood notes.
+
+    Args:
+        days: Number of recent days to return (default: 14, max: 30)
+    """
+    days = max(1, min(days, 30))
+    conn = get_ro_connection()
+    try:
+        rows = list(reversed(conn.execute("""
+            SELECT date_ist, stress_avg, stress_max, alerted_stress_count, alerted_stress_times_ist,
+                   hr_avg_bpm, hr_min_bpm, hr_max_bpm, hrv_rmssd_raw_ms, hrv_sdnn_ms,
+                   resp_rate_avg, ecg_count, breathing_cycles, mindfulness_min, mood_notes
+            FROM daily_cardio_stress
+            ORDER BY date_ist DESC
+            LIMIT ?;
+        """, (days,)).fetchall()))
+    finally:
+        conn.close()
+
+    records = [
+        DailyCardioStressRecord(
+            date_ist=r["date_ist"],
+            stress_avg=float(r["stress_avg"] or 0.0),
+            stress_max=float(r["stress_max"] or 0.0),
+            alerted_stress_count=int(r["alerted_stress_count"] or 0),
+            alerted_stress_times_ist=json.loads(r["alerted_stress_times_ist"] or "[]"),
+            hr_avg_bpm=float(r["hr_avg_bpm"] or 0.0),
+            hr_min_bpm=float(r["hr_min_bpm"] or 0.0),
+            hr_max_bpm=float(r["hr_max_bpm"] or 0.0),
+            hrv_rmssd_raw_ms=float(r["hrv_rmssd_raw_ms"] or 0.0),
+            hrv_sdnn_ms=float(r["hrv_sdnn_ms"] or 0.0),
+            resp_rate_avg=float(r["resp_rate_avg"] or 0.0),
+            ecg_count=int(r["ecg_count"] or 0),
+            breathing_cycles=int(r["breathing_cycles"] or 0),
+            mindfulness_min=float(r["mindfulness_min"] or 0.0),
+            mood_notes=json.loads(r["mood_notes"] or "[]"),
+        )
+        for r in rows
+    ]
+    stress_vals = [x.stress_avg for x in records if x.stress_avg > 0]
+    resp_vals = [x.resp_rate_avg for x in records if x.resp_rate_avg > 0]
+    return CardioStressTrendResponse(
+        days_analyzed=len(records),
+        avg_stress=round(sum(stress_vals) / len(stress_vals), 1) if stress_vals else 0.0,
+        total_alerted_stress=sum(x.alerted_stress_count for x in records),
+        avg_resp_rate=round(sum(resp_vals) / len(resp_vals), 1) if resp_vals else 0.0,
+        records=records,
+    )
+
+
+@mcp.tool()
+def get_granular_sleep_and_goals(days: int = 7) -> SleepGoalsAndNapsResponse:
+    """
+    Retrieves granular IST sleep timing (bedtime, waketime, actual vs awake minutes,
+    stage breakdown, sleep latency, efficiency, naps) and official Samsung Health user goals.
+
+    Args:
+        days: Number of recent nights to summarize (default: 7, max: 30)
+    """
+    days = max(1, min(days, 30))
+    conn = get_ro_connection()
+    try:
+        sleep_rows = list(reversed(conn.execute("""
+            SELECT date_ist, bedtime_ist, waketime_ist, total_sleep_min, actual_sleep_min,
+                   awake_min, light_min, deep_min, rem_min, sleep_score, efficiency,
+                   sleep_latency_min, mental_recovery, physical_recovery,
+                   nap_count, nap_total_min, nap_energy_delta
+            FROM sleep_details_and_naps
+            ORDER BY date_ist DESC
+            LIMIT ?;
+        """, (days,)).fetchall()))
+        goal_rows = conn.execute(
+            "SELECT goal_type, target_value, updated_at_ist FROM user_health_goals;"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    sleep_records = [
+        GranularSleepRecord(
+            date_ist=r["date_ist"], bedtime_ist=r["bedtime_ist"] or "", waketime_ist=r["waketime_ist"] or "",
+            total_sleep_min=float(r["total_sleep_min"] or 0.0), actual_sleep_min=float(r["actual_sleep_min"] or 0.0),
+            awake_min=float(r["awake_min"] or 0.0), light_min=float(r["light_min"] or 0.0),
+            deep_min=float(r["deep_min"] or 0.0), rem_min=float(r["rem_min"] or 0.0),
+            sleep_score=float(r["sleep_score"] or 0.0), efficiency=float(r["efficiency"] or 0.0),
+            sleep_latency_min=float(r["sleep_latency_min"] or 0.0),
+            mental_recovery=float(r["mental_recovery"] or 0.0), physical_recovery=float(r["physical_recovery"] or 0.0),
+            nap_count=int(r["nap_count"] or 0), nap_total_min=float(r["nap_total_min"] or 0.0),
+            nap_energy_delta=float(r["nap_energy_delta"] or 0.0),
+        )
+        for r in sleep_rows
+    ]
+    user_goals = [
+        HealthGoalItem(goal_type=g["goal_type"], target_value=g["target_value"], updated_at_ist=g["updated_at_ist"] or "")
+        for g in goal_rows
+    ]
+    return SleepGoalsAndNapsResponse(days_analyzed=len(sleep_records), sleep_records=sleep_records, user_goals=user_goals)
+
+
 def run_standalone_test():
-    """Smoke test to verify read-only MCP tool behavior."""
-    print("--- [SMOKE TEST] FastMCP Biometric Telemetry Tools ---")
-    
-    print("\n1. Testing get_sleep_summary(days=7):")
+    """Smoke test to verify all 8 read-only MCP tools."""
+    print("--- [SMOKE TEST] FastMCP Biometric Telemetry Tools (8 Tools) ---")
     sleep = get_sleep_summary(days=7)
-    print(f"   Analyzed {sleep.days_analyzed} days. Avg sleep: {sleep.avg_sleep_hours} hrs, Deep: {sleep.avg_deep_sleep_min} min, REM: {sleep.avg_rem_sleep_min} min")
-    
-    print("\n2. Testing get_hrv_trend(days=14):")
+    print(f"1. get_sleep_summary(7): {sleep.days_analyzed}d | avg={sleep.avg_sleep_hours}h | deep={sleep.avg_deep_sleep_min}m")
     hrv = get_hrv_trend(days=14)
-    print(f"   Analyzed {hrv.days_analyzed} days. Baseline HRV: {hrv.baseline_hrv_rmssd} ms, RHR: {hrv.baseline_resting_hr} bpm. Trend: {hrv.trend_direction}")
-    
-    print("\n3. Testing detect_biometric_anomalies(z_threshold=1.5):")
-    anomalies = detect_biometric_anomalies(z_threshold=1.5)
-    print(f"   Detected {anomalies.total_anomalies} anomalies across {len(anomalies.anomalous_dates)} dates: {anomalies.anomalous_dates}")
-    for a in anomalies.anomalies[:4]:
-        print(f"     - [{a.date}] {a.metric}: {a.observed_value} (z={a.z_score}) -> {a.clinical_note}")
-    print("\n[SUCCESS] All FastMCP tools verified with read-only SQLite URI.")
+    print(f"2. get_hrv_trend(14): {hrv.days_analyzed}d | HRV={hrv.baseline_hrv_rmssd}ms | RHR={hrv.baseline_resting_hr}bpm")
+    anom = detect_biometric_anomalies(z_threshold=1.5, lookback_days=30)
+    print(f"3. detect_biometric_anomalies(30d): {anom.total_anomalies} events across {len(anom.anomalous_dates)} dates")
+    snap = get_daily_readiness_snapshot(days=7)
+    print(f"4. get_daily_readiness_snapshot(7): energy={snap.avg_energy_score} | steps={snap.avg_step_count} | kcal={snap.avg_active_calories}")
+    ctx = get_recent_user_context(limit=5)
+    print(f"5. get_recent_user_context(5): {ctx.entries_returned} entries")
+    wk = get_workout_history(days=14)
+    print(f"6. get_workout_history(14): {wk.total_workouts} workouts | {wk.total_workout_min}m | {wk.total_workout_kcal}kcal | VO2={wk.latest_vo2_max}")
+    cs = get_stress_and_cardio_trends(days=14)
+    print(f"7. get_stress_and_cardio_trends(14): {cs.days_analyzed}d | avg_stress={cs.avg_stress} | alerted={cs.total_alerted_stress} | resp={cs.avg_resp_rate}")
+    sg = get_granular_sleep_and_goals(days=7)
+    print(f"8. get_granular_sleep_and_goals(7): {sg.days_analyzed}d | goals={[(g.goal_type, g.target_value) for g in sg.user_goals]}")
+    print("\n[SUCCESS] All 8 FastMCP tools verified with read-only SQLite URI.")
 
 
 if __name__ == "__main__":

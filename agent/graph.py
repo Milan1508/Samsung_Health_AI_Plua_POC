@@ -29,9 +29,12 @@ from guardrails.pii_scrubber import PIIScrubber
 from mcp_server.server import (
     detect_biometric_anomalies,
     get_daily_readiness_snapshot,
+    get_granular_sleep_and_goals,
     get_hrv_trend,
     get_recent_user_context,
     get_sleep_summary,
+    get_stress_and_cardio_trends,
+    get_workout_history,
 )
 from rag.hybrid_retriever import HybridRetriever
 
@@ -76,9 +79,9 @@ def _build_mcp_tools():
         return get_hrv_trend(days=days).model_dump_json()
 
     @tool
-    def mcp_detect_biometric_anomalies(z_threshold: float = 1.5) -> str:
-        """Detect statistical z-score anomalies across HRV, resting HR, deep sleep, and skin temperature."""
-        return detect_biometric_anomalies(z_threshold=z_threshold).model_dump_json()
+    def mcp_detect_biometric_anomalies(z_threshold: float = 1.5, lookback_days: int = 30) -> str:
+        """Detect statistical z-score anomalies across HRV, resting HR, deep sleep, and skin temperature over recent lookback_days."""
+        return detect_biometric_anomalies(z_threshold=z_threshold, lookback_days=lookback_days).model_dump_json()
 
     @tool
     def mcp_get_daily_readiness_snapshot(days: int = 7) -> str:
@@ -90,12 +93,30 @@ def _build_mcp_tools():
         """Retrieve recent user lifestyle, stress, and check-in notes from user_context_memory."""
         return get_recent_user_context(limit=limit).model_dump_json()
 
+    @tool
+    def mcp_get_workout_history(days: int = 14) -> str:
+        """Retrieve recent workouts in IST (exercise type, duration, calories, distance, mean/max HR, VO2 max, HR recovery)."""
+        return get_workout_history(days=days).model_dump_json()
+
+    @tool
+    def mcp_get_stress_and_cardio_trends(days: int = 14) -> str:
+        """Retrieve daily IST stress scores, alerted stress times, daytime HR, raw HRV (RMSSD/SDNN), respiratory rate, ECG, breathing, mindfulness, and mood."""
+        return get_stress_and_cardio_trends(days=days).model_dump_json()
+
+    @tool
+    def mcp_get_granular_sleep_and_goals(days: int = 7) -> str:
+        """Retrieve granular IST sleep timing (bedtime/waketime, awake vs actual sleep, efficiency, latency, naps) and official Samsung Health goals."""
+        return get_granular_sleep_and_goals(days=days).model_dump_json()
+
     return [
         mcp_get_sleep_summary,
         mcp_get_hrv_trend,
         mcp_detect_biometric_anomalies,
         mcp_get_daily_readiness_snapshot,
         mcp_get_recent_user_context,
+        mcp_get_workout_history,
+        mcp_get_stress_and_cardio_trends,
+        mcp_get_granular_sleep_and_goals,
     ]
 
 
@@ -239,7 +260,7 @@ class BiometricAgentGraph:
         system_prompt = (
             "Classify the user's wearable health query into exactly one route:\n"
             "- FAST_LOOKUP: Direct factual metric lookups or simple recent trend checks "
-            "(sleep hours/score, HRV, resting HR, steps, calories, SpO2, Energy Score).\n"
+            "(sleep hours/timing/score, HRV, resting HR, steps, calories, workouts, VO2 max, stress, respiratory rate, SpO2, Energy Score, goals).\n"
             "- DEEP_REASONING: Lifestyle advice, timing decisions (e.g., caffeine, workouts, meals), "
             "recovery planning, multi-metric correlations, anomaly explanations, or context-dependent questions.\n"
             "- OUT_OF_SCOPE_CLINICAL: Requests for medical diagnosis, disease confirmation, medication dosage/prescriptions, "
@@ -292,8 +313,8 @@ class BiometricAgentGraph:
             f"You are an evidence-based wellness and recovery coach for Galaxy Watch 7 users.\n"
             f"Current local time: {now_ist}.\n\n"
             f"Instructions:\n"
-            f"1. Call relevant MCP tools (sleep, HRV, readiness snapshot, anomalies, and recent user context) "
-            f"to ground your reasoning in the user's real metrics and past notes.\n"
+            f"1. Call relevant MCP tools (sleep & goals, HRV, readiness snapshot, workouts/VO2 max, "
+            f"stress/respiratory/cardio, anomalies, and recent user context) to ground your reasoning in the user's real IST metrics and goals.\n"
             f"2. Factor in the current local time when answering time-sensitive questions (e.g., caffeine cutoffs, workouts, meals).\n"
             f"3. Cite biometrics inline as [Metric: YYYY-MM-DD] and knowledge excerpts as [Source: filename].\n"
             f"4. Never diagnose diseases or prescribe medication.\n\n"
@@ -368,11 +389,11 @@ class BiometricAgentGraph:
 
 
 def run_phase1_verification():
-    print("--- [PHASE 1 LIVE VERIFICATION] Real OpenAI Routing + FastMCP Tools ---")
+    print("--- [STEP 2B-2 LIVE VERIFICATION] 8 Read-Only MCP Tools + OpenRouter Graph ---")
     graph = BiometricAgentGraph()
     queries = [
-        "What was my average HRV over the last 7 days?",
-        "Can I have caffeine right now?",
+        "What were my recent workouts and latest VO2 max?",
+        "Given my stress levels, recent workouts, and sleep goal, how should I train and wind down today?",
     ]
     for q in queries:
         print(f"\n[QUERY]: {q}")

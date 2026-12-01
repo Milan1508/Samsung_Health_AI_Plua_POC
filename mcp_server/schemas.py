@@ -91,3 +91,83 @@ class UserContextEntry(BaseModel):
 class RecentUserContextResponse(BaseModel):
     entries_returned: int = Field(description="Number of recent memory entries returned")
     entries: List[UserContextEntry] = Field(description="Most recent user context memory entries")
+
+
+class WorkoutItem(BaseModel):
+    date_ist: str = Field(description="Workout date in IST (YYYY-MM-DD)")
+    start_time_ist: str = Field(description="Start timestamp in IST")
+    exercise_name: str = Field(description="SDK exercise category name")
+    duration_min: float = Field(description="Workout duration in minutes")
+    calories: float = Field(description="Calories burned (kcal)")
+    distance_m: float = Field(description="Distance covered in meters")
+    mean_hr: float = Field(description="Average heart rate (bpm)")
+    max_hr: float = Field(description="Peak heart rate (bpm)")
+    vo2_max: float = Field(description="Estimated VO2 Max (mL/kg/min, 0 if unavailable)")
+    recovery_hr_drop_1min: float = Field(description="Post-workout heart rate recovery drop (bpm)")
+
+
+class WorkoutHistoryResponse(BaseModel):
+    days_analyzed: int
+    total_workouts: int
+    total_workout_min: float
+    total_workout_kcal: float
+    latest_vo2_max: Optional[float] = None
+    sessions: List[WorkoutItem]
+
+
+class DailyCardioStressRecord(BaseModel):
+    date_ist: str
+    stress_avg: float
+    stress_max: float
+    alerted_stress_count: int
+    alerted_stress_times_ist: List[str]
+    hr_avg_bpm: float
+    hr_min_bpm: float
+    hr_max_bpm: float
+    hrv_rmssd_raw_ms: float
+    hrv_sdnn_ms: float
+    resp_rate_avg: float
+    ecg_count: int
+    breathing_cycles: int
+    mindfulness_min: float
+    mood_notes: List[str]
+
+
+class CardioStressTrendResponse(BaseModel):
+    days_analyzed: int
+    avg_stress: float
+    total_alerted_stress: int
+    avg_resp_rate: float
+    records: List[DailyCardioStressRecord]
+
+
+class GranularSleepRecord(BaseModel):
+    date_ist: str
+    bedtime_ist: str
+    waketime_ist: str
+    total_sleep_min: float
+    actual_sleep_min: float
+    awake_min: float
+    light_min: float
+    deep_min: float
+    rem_min: float
+    sleep_score: float
+    efficiency: float
+    sleep_latency_min: float
+    mental_recovery: float
+    physical_recovery: float
+    nap_count: int
+    nap_total_min: float
+    nap_energy_delta: float
+
+
+class HealthGoalItem(BaseModel):
+    goal_type: str
+    target_value: str
+    updated_at_ist: str
+
+
+class SleepGoalsAndNapsResponse(BaseModel):
+    days_analyzed: int
+    sleep_records: List[GranularSleepRecord]
+    user_goals: List[HealthGoalItem]
