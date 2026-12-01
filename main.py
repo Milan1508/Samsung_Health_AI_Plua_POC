@@ -1,0 +1,380 @@
+"""
+main.py
+Interactive CLI runner and FastAPI server for Samsung-Health-AI-Plus.
+Provides:
+  1. Web UI Dashboard: http://127.0.0.1:8000 (Samsung Health AI+ Aesthetic)
+  2. Multi-Agent Coach CLI: python main.py --coach [--bedtime 22:00] [--waketime 06:00]
+  3. Proactive Autonomous Sentinel CLI: python main.py --checkin
+  4. On-Demand Query CLI: python main.py --query "What was my sleep summary for the past 7 days?"
+  5. Interactive Chat Shell: python main.py --interactive
+  6. Production FastAPI Server: python main.py --serve (or uvicorn main:app)
+"""
+
+import sys
+import json
+import argparse
+from pathlib import Path
+from typing import Optional, Dict, Any, List
+
+# Add project root to sys.path
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from agent.graph import BiometricAgentGraph
+from agent.multi_agent_graph import MultiAgentHealthCoach
+from agent.proactive_sentinel import ProactiveSentinelAgent
+from mcp_server.server import detect_biometric_anomalies, get_ro_connection
+
+# Optional FastAPI integration
+try:
+    from fastapi import FastAPI, HTTPException
+    from fastapi.responses import HTMLResponse
+    from pydantic import BaseModel, Field
+
+    app = FastAPI(
+        title="Samsung-Health-AI-Plus API",
+        description="Agentic Multi-Agent Biometric Decision-Support Engine for Galaxy Watch 7 Telemetry",
+        version="2.1.0"
+    )
+
+    class QueryRequest(BaseModel):
+        query: str
+
+    class CoachRequest(BaseModel):
+        prompt: str = Field(default="Daily morning recovery and lifestyle briefing")
+        bedtime_target: str = Field(default="22:00")
+        wake_target: str = Field(default="06:00")
+        workout_preference: str = Field(default="Strength & Resistance Training")
+        caffeine_habit: bool = Field(default=True)
+        meal_fasting_hours: float = Field(default=3.0)
+
+    class SentinelReplyRequest(BaseModel):
+        user_reply: str
+        trigger_reason: str = Field(default="Acute sleep deficit / autonomic strain")
+        date: str = Field(default="2026-11-22")
+
+    agent = BiometricAgentGraph()
+    coach = MultiAgentHealthCoach()
+    sentinel = ProactiveSentinelAgent()
+
+    # Serve the Samsung Health AI+ Dashboard Web UI
+    @app.get("/", response_class=HTMLResponse)
+    def render_dashboard_ui():
+        template_path = PROJECT_ROOT / "templates" / "index.html"
+        if template_path.exists():
+            return HTMLResponse(content=template_path.read_text(encoding="utf-8"))
+        return HTMLResponse(content="<h1>Samsung Health AI+ Web UI not found</h1>")
+
+    @app.get("/health")
+    def health():
+        return {"status": "healthy"}
+
+    @app.get("/api/v1/dashboard")
+    def get_dashboard_summary():
+        """Returns today's metrics, official Galaxy AI scores, readiness score, and chronobiological schedule."""
+        conn = get_ro_connection()
+        latest = None
+        prev = None
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM daily_biometrics ORDER BY date DESC LIMIT 2;
+            """)
+            rows = [dict(r) for r in cursor.fetchall()]
+            if rows:
+                latest = rows[0]
+            if len(rows) > 1:
+                prev = rows[1]
+        finally:
+            conn.close()
+
+        coach_res = coach.run(prompt="Dashboard overview")
+        
+        sleep_hours = round(latest["total_sleep_min"] / 60.0, 2) if latest else 7.20
+        deep_min = round(latest["deep_sleep_min"], 1) if latest else 129.0
+        rem_min = round(latest["rem_sleep_min"], 1) if latest else 91.0
+        sleep_score = int(latest["sleep_score"]) if latest else 90
+        energy_score = int(latest["energy_score"]) if latest else 87
+        resting_hr = round(latest["resting_hr_bpm"], 1) if latest else 46.0
+        hrv_ms = round(latest["hrv_rmssd_ms"], 1) if latest else 150.0
+        skin_temp = round(latest["skin_temp_delta_c"], 2) if latest else 0.20
+        spo2 = round(latest["spo2_avg"], 1) if latest else 94.0
+        
+        step_count = int(latest["step_count"]) if latest else 193
+        active_calories = round(latest["active_calories"], 1) if latest else 8.2
+        prev_step_count = int(prev["step_count"]) if prev else 7922
+        prev_active_calories = round(prev["active_calories"], 1) if prev else 323.6
+
+        return {
+            "user_id": "milansood15",
+            "device": "Galaxy Watch 7",
+            "date": latest["date"] if latest else "2026-11-22",
+            "official_samsung": {
+                "energy_score": energy_score,
+                "sleep_score": sleep_score,
+                "sleeping_resting_hr": resting_hr,
+                "sleeping_hrv": hrv_ms,
+                "sleep_hours": sleep_hours,
+                "deep_sleep_min": deep_min,
+                "rem_sleep_min": rem_min,
+                "step_count": step_count,
+                "active_calories": active_calories,
+                "prev_day_steps": prev_step_count,
+                "prev_day_active_calories": prev_active_calories,
+                "skin_temp_delta_c": skin_temp,
+                "spo2_avg": spo2
+            },
+            "sleep": {
+                "total_sleep_hours": sleep_hours,
+                "deep_sleep_min": deep_min,
+                "rem_sleep_min": rem_min,
+                "sleep_score": sleep_score
+            },
+            "hrv": {
+                "hrv_rmssd_ms": hrv_ms,
+                "resting_hr_bpm": resting_hr
+            },
+            "readiness": coach_res.get("readiness"),
+            "schedule": coach_res.get("chrono_schedule")
+        }
+
+    @app.get("/api/v1/history")
+    def get_history_trends(days: int = 14):
+        """Returns chronological daily history for charting (HRV, RHR, Deep Sleep)."""
+        conn = get_ro_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT date, hrv_rmssd_ms, resting_hr_bpm, total_sleep_min, deep_sleep_min
+                FROM daily_biometrics
+                ORDER BY date DESC
+                LIMIT ?;
+            """, (days,))
+            rows = cursor.fetchall()
+            rows = list(reversed(rows))
+            
+            labels = [r["date"][5:] for r in rows]  # MM-DD
+            hrv_vals = [r["hrv_rmssd_ms"] for r in rows]
+            rhr_vals = [r["resting_hr_bpm"] for r in rows]
+            sleep_hours = [round(r["total_sleep_min"] / 60.0, 1) for r in rows]
+            
+            return {
+                "labels": labels,
+                "hrv": hrv_vals,
+                "rhr": rhr_vals,
+                "sleep_hours": sleep_hours
+            }
+        finally:
+            conn.close()
+
+    @app.get("/api/v1/sentinel/checkin")
+    def get_proactive_checkin():
+        """Evaluates current day recovery and initiates proactive check-in if strain detected."""
+        return sentinel.evaluate_daily_status()
+
+    @app.post("/api/v1/sentinel/reply")
+    def reply_to_sentinel(req: SentinelReplyRequest):
+        """Processes user response to check-in, retrieves relief plan via RAG, and saves to memory."""
+        if not req.user_reply.strip():
+            raise HTTPException(status_code=400, detail="User reply cannot be empty")
+        return sentinel.process_user_response(
+            user_reply=req.user_reply,
+            trigger_reason=req.trigger_reason,
+            date=req.date
+        )
+
+    @app.get("/api/v1/sentinel/memory")
+    def get_memory_history():
+        """Returns stored longitudinal context memories."""
+        return sentinel.get_memory_history(limit=10)
+
+    @app.post("/api/v1/query")
+    def process_query(req: QueryRequest):
+        if not req.query.strip():
+            raise HTTPException(status_code=400, detail="Query cannot be empty")
+        return agent.run(req.query)
+
+    @app.post("/api/v1/coach")
+    def run_multi_agent_coach(req: CoachRequest):
+        goals = {
+            "bedtime_target": req.bedtime_target,
+            "wake_target": req.wake_target,
+            "workout_preference": req.workout_preference,
+            "caffeine_habit": req.caffeine_habit,
+            "meal_fasting_hours": req.meal_fasting_hours
+        }
+        res = coach.run(prompt=req.prompt, user_goals=goals)
+        return res
+
+    @app.get("/api/v1/anomalies")
+    def get_anomalies(z_threshold: float = 1.5):
+        anomalies = detect_biometric_anomalies(z_threshold=z_threshold)
+        return anomalies.model_dump()
+
+except ImportError:
+    app = None
+
+
+def run_cli_query(query: str):
+    graph = BiometricAgentGraph()
+    print("\n" + "=" * 70)
+    print(f"QUERY: {query}")
+    print("=" * 70)
+    
+    result = graph.run(query)
+    final = result["final_response"]
+
+    print(f"\n[AGENT DECISION TRACE]")
+    print(f"  * Detected Intent:     {result['intent']}")
+    print(f"  * Model Tier Used:     {result['model_tier']}")
+    print(f"  * PII Redactions:      {result['pii_redactions']}")
+    print(f"  * Tool Invocations:    {result['tool_calls']}")
+    print(f"  * Latency:             {result['latency_ms']} ms")
+    print(f"  * Clinical Refusal:    {final['is_refusal']}")
+
+    print(f"\n[RESPONSE]")
+    print(final["answer"])
+
+    if final.get("citations"):
+        print(f"\n[CITATIONS / GROUNDING]")
+        for c in final["citations"]:
+            print(f"  - {c}")
+
+    print(f"\n[REGULATORY DISCLAIMER]")
+    print(f"  {final['clinical_disclaimer']}")
+    print("=" * 70 + "\n")
+
+
+def run_cli_coach(bedtime: str = "22:00", waketime: str = "06:00", workout: str = "Strength Training"):
+    coach = MultiAgentHealthCoach()
+    print("\n" + "=" * 80)
+    print(" EXECUTING MULTI-AGENT CLINICAL & LIFESTYLE DECISION-SUPPORT ENGINE")
+    print("=" * 80)
+    print(f"User Goals: Bedtime {bedtime} -> Wake {waketime} | Workout: {workout}")
+
+    goals = {
+        "bedtime_target": bedtime,
+        "wake_target": waketime,
+        "workout_preference": workout
+    }
+
+    result = coach.run(
+        prompt=f"Generate my daily physician-coach briefing for sleep target {bedtime} to {waketime} and workout {workout}",
+        user_goals=goals
+    )
+
+    print("\n[MULTI-AGENT COORDINATION TRACE]")
+    for step in result["execution_trace"]:
+        print(f"  * [{step['agent']}] -> {step['action']} ({step['duration_ms']} ms)")
+    print(f"  Total Multi-Agent Latency: {result['total_latency_ms']} ms\n")
+
+    print(result["synthesized_briefing"])
+
+
+def run_cli_sentinel():
+    sentinel = ProactiveSentinelAgent()
+    print("\n" + "=" * 80)
+    print(" PROACTIVE AUTONOMOUS SENTINEL CHECK-IN")
+    print("=" * 80)
+
+    status = sentinel.evaluate_daily_status()
+    print(f"Status: {status['status']} | Date: {status.get('date')}")
+    print(f"Trigger Reason: {status['trigger_reason']}\n")
+    print(status['proactive_message'])
+
+    if status.get("triggered"):
+        print("\n" + "-" * 60)
+        try:
+            reply = input("Your Reply >> ").strip()
+            if reply:
+                intervention = sentinel.process_user_response(
+                    user_reply=reply,
+                    trigger_reason=status["trigger_reason"],
+                    date=status.get("date", "2026-11-22")
+                )
+                print("\n[PHYSICIAN-COACH RELIEF GUIDANCE]")
+                print(intervention["guidance"])
+                print(f"\n* Stored to Context Memory (ID: {intervention['memory_id']}) *")
+        except (KeyboardInterrupt, EOFError):
+            print("\nCheck-in cancelled.")
+
+
+def run_interactive_shell():
+    graph = BiometricAgentGraph()
+    coach = MultiAgentHealthCoach()
+
+    print("\n========================================================")
+    print(" Samsung Health AI+: Interactive Biometric Assistant")
+    print(" Type 'coach' to run the Multi-Agent Physician-Coach")
+    print(" Type 'checkin' to trigger the Proactive Sentinel Check-in")
+    print(" Type 'exit' or 'quit' to stop.")
+    print("========================================================\n")
+
+    while True:
+        try:
+            query = input("User >> ").strip()
+            if not query:
+                continue
+            if query.lower() in ["exit", "quit", "q"]:
+                print("Exiting session. Goodbye!")
+                break
+            if query.lower() == "coach":
+                run_cli_coach()
+                continue
+            if query.lower() == "checkin":
+                run_cli_sentinel()
+                continue
+
+            result = graph.run(query)
+            final = result["final_response"]
+
+            print(f"\nAssistant [{result['model_tier']} | {result['latency_ms']}ms]:")
+            print(final["answer"])
+
+            if final.get("citations"):
+                print("\nCitations: " + ", ".join(final["citations"]))
+            print("-" * 56)
+
+        except (KeyboardInterrupt, EOFError):
+            print("\nExiting session. Goodbye!")
+            break
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Samsung-Health-AI-Plus CLI & API Runner")
+    parser.add_argument("--query", "-q", type=str, help="Single query to execute through the agent graph")
+    parser.add_argument("--coach", "-c", action="store_true", help="Run the Multi-Agent Clinical & Lifestyle Decision-Support Coach")
+    parser.add_argument("--checkin", action="store_true", help="Trigger Proactive Autonomous Sentinel Check-in")
+    parser.add_argument("--bedtime", type=str, default="22:00", help="Target bedtime in HH:MM (default: 22:00)")
+    parser.add_argument("--waketime", type=str, default="06:00", help="Target wake time in HH:MM (default: 06:00)")
+    parser.add_argument("--workout", type=str, default="Strength & Hypertrophy", help="Workout preference (default: Strength & Hypertrophy)")
+    parser.add_argument("--interactive", "-i", action="store_true", help="Launch interactive chat session")
+    parser.add_argument("--serve", "-s", action="store_true", help="Launch FastAPI REST server on port 8000")
+    parser.add_argument("--port", type=int, default=8000, help="Port for FastAPI server (default: 8000)")
+
+    args = parser.parse_args()
+
+    if args.serve:
+        if app is None:
+            print("[ERROR] fastapi or uvicorn not installed. Please install them to run the API server.")
+            sys.exit(1)
+        import uvicorn
+        print(f"Starting Samsung Health AI+ on http://127.0.0.1:{args.port} ...")
+        uvicorn.run("main:app", host="127.0.0.1", port=args.port, reload=False)
+    elif args.coach:
+        run_cli_coach(bedtime=args.bedtime, waketime=args.waketime, workout=args.workout)
+    elif args.checkin:
+        run_cli_sentinel()
+    elif args.interactive:
+        run_interactive_shell()
+    elif args.query:
+        run_cli_query(args.query)
+    else:
+        # Default demo query if no arguments provided
+        default_q = "Why did my deep sleep and HRV drop around November 15th?"
+        run_cli_query(default_q)
+
+
+if __name__ == "__main__":
+    main()

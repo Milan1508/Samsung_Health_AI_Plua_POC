@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+
+# Environment variables
+.env
+
+# Database & Personal Health Exports
+data/*.db
+data/*.db-journal
+data/faiss_index/
+data/samsung_export/*
+!data/samsung_export/README.md
+
+# Temporary / local notes
+temp/
+
+# IDEs
+.vscode/
+.idea/
