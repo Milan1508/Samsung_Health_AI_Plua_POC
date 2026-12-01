@@ -179,13 +179,14 @@ class MultiAgentHealthCoach:
             f"[{c['source_file']}#{c['section_header']}]\n{c['text']}"
             for c in state["rag_citations"]
         )
-        retrieved_refs = [f"{c['source_file']}#{c['section_header']}" for c in state["rag_citations"]]
+        retrieved_refs = [f"[{c['source_file']}#{c['section_header']}]\n{c['text']}" for c in state["rag_citations"]]
 
         llm, model_name = build_chat_llm(tier="reasoning", temperature=0.2)
         planner = llm.with_structured_output(DailyScheduleResponse, include_raw=True)
         system_prompt = (
             "You are the Lead Health Orchestrator generating a personalized, time-blocked next-day chronobiological plan in IST. "
-            "Use ONLY exact numbers from the deterministic readiness and MCP telemetry payload; never invent biometrics. "
+            "Use ONLY exact numbers from the deterministic readiness and MCP telemetry payload; never invent biometrics or "
+            "arbitrary per-session kcal sub-splits out of energy_budget_kcal. "
             "Anchor morning light, caffeine cutoff, workout intensity/window, dinner fasting cutoff, and wind-down strictly to "
             "the user's goals, recent workouts/stress/sleep stages, and retrieved evidence. "
             "Cite biometrics inline as [Metric: YYYY-MM-DD] and literature as [source_file#section]."

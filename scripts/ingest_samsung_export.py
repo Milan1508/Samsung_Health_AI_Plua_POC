@@ -204,7 +204,7 @@ class SamsungHealthZipIngester:
             v["sleep_score"] = round(v.get("combined_score") or (v["score_weighted"] / tot), 1)
             v["efficiency"] = round(v.get("combined_eff") or (v["eff_weighted"] / tot), 1)
             v["actual_sleep_min"] = round(max(0.0, v["total_sleep_min"] - v["awake_min"]), 1)
-            v["sleep_latency_min"] = round(sum(v["latency_vals"]) / len(v["latency_vals"]), 1) if v["latency_vals"] else 0.0
+            v["sleep_latency_min"] = round((sum(v["latency_vals"]) / len(v["latency_vals"])) / 60000.0, 1) if v["latency_vals"] else 0.0
             v["mental_recovery"] = round(sum(v["mental_vals"]) / len(v["mental_vals"]), 1) if v["mental_vals"] else 0.0
             v["physical_recovery"] = round(sum(v["physical_vals"]) / len(v["physical_vals"]), 1) if v["physical_vals"] else 0.0
         return daily

@@ -13,10 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 
-from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
@@ -24,7 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from guardrails.output_validator import AgentResponse, OutputValidator
+from guardrails.output_validator import AgentResponse, OutputValidator, build_chat_llm
 from guardrails.pii_scrubber import PIIScrubber
 from mcp_server.server import (
     detect_biometric_anomalies,
@@ -166,36 +164,6 @@ def _run_tool_loop(
     raise RuntimeError(f"Tool-calling loop exceeded max_iters={max_iters} without a final response.")
 
 
-def _resolve_llm_config() -> Tuple[str, Optional[str], str, str, Dict[str, str]]:
-    """Resolve API key, optional OpenRouter base URL, model names, and headers."""
-    api_key = (
-        os.environ.get("OPENROUTER_API_KEY", "").strip()
-        or os.environ.get("OPENAI_API_KEY", "").strip()
-    )
-    if not api_key or api_key == "your_openai_api_key_here":
-        raise RuntimeError("OPENAI_API_KEY / OPENROUTER_API_KEY is missing or unset in environment/.env.")
-
-    base_url = os.environ.get("OPENAI_BASE_URL", "").strip() or None
-    is_openrouter = (base_url is not None and "openrouter.ai" in base_url) or api_key.startswith("sk-or-")
-    if is_openrouter and not base_url:
-        base_url = "https://openrouter.ai/api/v1"
-
-    fast_model = os.environ.get("FAST_MODEL", "gpt-4o-mini").strip()
-    reasoning_model = os.environ.get("REASONING_MODEL", "gpt-4o").strip()
-    if is_openrouter:
-        if "/" not in fast_model:
-            fast_model = "openrouter/free"
-        if "/" not in reasoning_model:
-            reasoning_model = "openrouter/free"
-
-    headers = (
-        {"HTTP-Referer": "http://localhost:8000", "X-Title": "Samsung Health AI Plus"}
-        if is_openrouter
-        else {}
-    )
-    return api_key, base_url, fast_model, reasoning_model, headers
-
-
 class BiometricAgentGraph:
     """
     Production LangGraph pipeline implementing live OpenAI/OpenRouter intent routing,
@@ -203,23 +171,14 @@ class BiometricAgentGraph:
     """
 
     def __init__(self):
-        load_dotenv(PROJECT_ROOT / ".env", override=False)
-        api_key, base_url, self.fast_model_name, self.reasoning_model_name, headers = _resolve_llm_config()
-
         self.scrubber = PIIScrubber()
         self.validator = OutputValidator()
         self.retriever = HybridRetriever()
         self.tools = _build_mcp_tools()
         self.tools_by_name = {t.name: t for t in self.tools}
 
-        client_kwargs: Dict[str, Any] = {"api_key": api_key}
-        if base_url:
-            client_kwargs["base_url"] = base_url
-        if headers:
-            client_kwargs["default_headers"] = headers
-
-        self.fast_llm = ChatOpenAI(model=self.fast_model_name, temperature=0, **client_kwargs)
-        self.reasoning_llm = ChatOpenAI(model=self.reasoning_model_name, temperature=0.2, **client_kwargs)
+        self.fast_llm, self.fast_model_name = build_chat_llm(tier="fast", temperature=0.0)
+        self.reasoning_llm, self.reasoning_model_name = build_chat_llm(tier="reasoning", temperature=0.2)
         self.router_llm = self.fast_llm.with_structured_output(RouteDecision, include_raw=True)
         self.graph = self._build_graph()
 
