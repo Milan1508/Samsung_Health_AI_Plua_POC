@@ -1,31 +1,81 @@
 """
 scripts/ingest_samsung_export.py
-High-Performance Ingestion Engine aligned with Samsung Health SDK Specifications.
-Streams directly from the ZIP archive in-memory without disk extraction.
-
-Extracts official Samsung Health metrics:
-1. com.samsung.shealth.sleep_combined & sleep: Official Sleep Duration, Sleep Score (0-100), Deep Sleep, REM Sleep
-2. com.samsung.shealth.vitality_score: Official Galaxy AI Energy Score (0-100), Sleeping Resting HR, Sleeping HRV
-3. com.samsung.shealth.step_daily_trend: Official Consolidated All-Devices (source_type=-2) Steps & Active Calories
-4. com.samsung.shealth.tracker.oxygen_saturation: Blood Oxygen SpO2 (average and minimum dip)
-5. com.samsung.health.skin_temperature: Nocturnal skin temperature deviations (delta C)
+Samsung Health Data SDK 1.1.0 aligned ingestion engine.
+Streams CSVs and companion JSON payloads directly from the export ZIP in-memory,
+translates all timestamps to IST (UTC+05:30), and populates normalized SQLite tables
+while preserving user_context_memory.
 """
 
-import os
-import sys
+import argparse
 import csv
 import io
 import json
+import re
 import sqlite3
 import zipfile
-import argparse
+from datetime import datetime, timedelta
 from pathlib import Path
-from datetime import datetime
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXPORT_DIR = PROJECT_ROOT / "data" / "samsung_export"
 DB_PATH = PROJECT_ROOT / "data" / "telemetry.db"
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+# Samsung Health SDK DataType.ExerciseType.PredefinedExerciseType codes
+EXERCISE_TYPE_NAMES: Dict[str, str] = {
+    "0": "Other",
+    "1001": "Walking",
+    "1002": "Running",
+    "10002": "Jump Rope",
+    "10012": "Squats",
+    "11007": "Cycling",
+    "14001": "Swimming",
+    "15001": "Hiking",
+    "15002": "Yoga",
+    "15003": "Pilates",
+}
+
+# Samsung Health SDK DataType.SleepType.StageType codes
+STAGE_AWAKE = "40001"
+STAGE_LIGHT = "40002"
+STAGE_DEEP = "40003"
+STAGE_REM = "40004"
+
+
+def _to_ist_dt(ts_str: str) -> Optional[datetime]:
+    """Convert a Samsung UTC timestamp string ('YYYY-MM-DD HH:MM:SS...') to IST."""
+    if not ts_str or len(ts_str) < 19:
+        return None
+    try:
+        return datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S") + IST_OFFSET
+    except ValueError:
+        return None
+
+
+def _to_ist_str(ts_str: str) -> str:
+    dt = _to_ist_dt(ts_str)
+    return dt.strftime("%Y-%m-%d %H:%M:%S") if dt else ""
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val) if val not in (None, "") else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _ms_to_hhmm(ms_val: float) -> str:
+    mins = int(round(ms_val / 60000.0)) % (24 * 60)
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+
+def _open_samsung_csv(z: zipfile.ZipFile, csv_path: str) -> Tuple[List[str], csv.reader]:
+    raw_f = z.open(csv_path)
+    reader = csv.reader(io.TextIOWrapper(raw_f, "utf-8", errors="replace"))
+    next(reader, None)  # metadata line
+    header = next(reader, None) or []
+    return header, reader
 
 
 class SamsungHealthZipIngester:
@@ -34,402 +84,688 @@ class SamsungHealthZipIngester:
         self.db_path = Path(db_path)
 
     def locate_zip(self) -> Path:
-        """Finds the Samsung Health ZIP archive in the export directory."""
         if self.export_dir.is_file() and self.export_dir.suffix.lower() == ".zip":
             return self.export_dir
-        zip_files = list(self.export_dir.glob("*samsunghealth*.zip"))
-        if not zip_files:
-            zip_files = list(self.export_dir.glob("*.zip"))
-        if not zip_files:
-            raise FileNotFoundError(f"No Samsung Health .zip file found in {self.export_dir}")
-        return zip_files[0]
+        zips = list(self.export_dir.glob("*samsunghealth*.zip")) or list(self.export_dir.glob("*.zip"))
+        if not zips:
+            raise FileNotFoundError(f"No Samsung Health .zip archive found in {self.export_dir}")
+        return zips[0]
 
-    def locate_csv_in_zip(self, z: zipfile.ZipFile, pattern: str) -> Optional[str]:
-        """Finds the relative path of a CSV file inside the zip matching a pattern."""
-        for n in z.namelist():
-            if pattern in n and n.endswith(".csv"):
-                return n
+    def locate_csv(self, z: zipfile.ZipFile, prefix: str) -> Optional[str]:
+        pattern = re.compile(rf"^{re.escape(prefix)}\.\d+\.csv$")
+        for name in z.namelist():
+            if pattern.match(Path(name).name):
+                return name
         return None
 
-    def parse_official_sleep(self, z: zipfile.ZipFile, sleep_csv: str, combined_csv: Optional[str]) -> Dict[str, Dict[str, float]]:
-        """
-        Parses official Samsung Health sleep sessions.
-        Combines fragmented sleep sessions on the same night and extracts
-        official Samsung Sleep Score (0-100), sleep duration, deep sleep, and REM sleep.
-        """
-        print(f"  [1/5] Streaming Official Sleep Sessions from {Path(sleep_csv).name}...")
-        sleep_by_date: Dict[str, Dict[str, float]] = {}
+    def build_json_index(self, z: zipfile.ZipFile) -> Dict[str, str]:
+        return {Path(n).name: n for n in z.namelist() if n.endswith(".json")}
 
-        # 1. Parse individual sleep sessions
-        with z.open(sleep_csv) as f:
-            reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-            next(reader, None)
-            header = next(reader, None)
-            if header:
-                dur_idx = header.index("sleep_duration") if "sleep_duration" in header else -1
-                score_idx = header.index("sleep_score") if "sleep_score" in header else -1
-                rem_idx = header.index("total_rem_duration") if "total_rem_duration" in header else -1
-                light_idx = header.index("total_light_duration") if "total_light_duration" in header else -1
-                end_idx = header.index("com.samsung.health.sleep.end_time") if "com.samsung.health.sleep.end_time" in header else -1
+    def _read_json(self, z: zipfile.ZipFile, json_idx: Dict[str, str], filename: str) -> Any:
+        full_name = json_idx.get(Path(filename).name) if filename else None
+        if not full_name:
+            return None
+        raw = z.read(full_name).decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else None
 
-                for row in reader:
-                    if len(row) > end_idx and end_idx >= 0 and row[end_idx]:
-                        date_key = row[end_idx][:10]
-                        try:
-                            dur = float(row[dur_idx]) if dur_idx >= 0 and row[dur_idx] else 0.0
-                            score = float(row[score_idx]) if score_idx >= 0 and row[score_idx] else 0.0
-                            rem = float(row[rem_idx]) if rem_idx >= 0 and row[rem_idx] else 0.0
-                            light = float(row[light_idx]) if light_idx >= 0 and row[light_idx] else 0.0
-                            deep = max(0.0, dur - rem - light)
+    def parse_sleep_stages(self, z: zipfile.ZipFile) -> Dict[str, Dict[str, float]]:
+        """Aggregate SleepType.StageType (40001-40004) durations per sleep_id."""
+        csv_path = self.locate_csv(z, "com.samsung.health.sleep_stage")
+        by_sleep_id: Dict[str, Dict[str, float]] = {}
+        if not csv_path:
+            return by_sleep_id
 
-                            if dur <= 0:
-                                continue
+        h, reader = _open_samsung_csv(z, csv_path)
+        i_sid, i_stg = h.index("sleep_id"), h.index("stage")
+        i_st, i_et = h.index("start_time"), h.index("end_time")
 
-                            if date_key not in sleep_by_date:
-                                sleep_by_date[date_key] = {
-                                    "total_sleep_min": dur,
-                                    "sleep_score": score,
-                                    "rem_sleep_min": rem,
-                                    "deep_sleep_min": deep
-                                }
-                            else:
-                                prev = sleep_by_date[date_key]
-                                tot_dur = prev["total_sleep_min"] + dur
-                                comb_score = max(prev["sleep_score"], score) if min(prev["sleep_score"], score) == 0 else (prev["sleep_score"] * prev["total_sleep_min"] + score * dur) / max(1, tot_dur)
-                                sleep_by_date[date_key] = {
-                                    "total_sleep_min": tot_dur,
-                                    "sleep_score": round(comb_score, 0),
-                                    "rem_sleep_min": prev["rem_sleep_min"] + rem,
-                                    "deep_sleep_min": prev["deep_sleep_min"] + deep
-                                }
-                        except ValueError:
-                            pass
+        for row in reader:
+            if len(row) <= max(i_sid, i_stg, i_st, i_et):
+                continue
+            dt_st, dt_et = _to_ist_dt(row[i_st]), _to_ist_dt(row[i_et])
+            if not dt_st or not dt_et:
+                continue
+            mins = max(0.0, (dt_et - dt_st).total_seconds() / 60.0)
+            rec = by_sleep_id.setdefault(row[i_sid], {"awake": 0.0, "light": 0.0, "deep": 0.0, "rem": 0.0})
+            stg = row[i_stg]
+            if stg == STAGE_AWAKE:
+                rec["awake"] += mins
+            elif stg == STAGE_LIGHT:
+                rec["light"] += mins
+            elif stg == STAGE_DEEP:
+                rec["deep"] += mins
+            elif stg == STAGE_REM:
+                rec["rem"] += mins
+        return by_sleep_id
 
-        # 2. Override with Samsung's official combined sessions if available
-        if combined_csv:
-            with z.open(combined_csv) as f:
-                reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-                next(reader, None)
-                header = next(reader, None)
-                if header:
-                    dur_idx = header.index("sleep_duration") if "sleep_duration" in header else -1
-                    score_idx = header.index("sleep_score") if "sleep_score" in header else -1
-                    rem_idx = header.index("total_rem_duration") if "total_rem_duration" in header else -1
-                    light_idx = header.index("total_light_duration") if "total_light_duration" in header else -1
-                    end_idx = header.index("end_time") if "end_time" in header else -1
+    def parse_sleep_and_naps(self, z: zipfile.ZipFile) -> Dict[str, Dict[str, Any]]:
+        """Parse sleep sessions (IST), verify stages via sleep_stage, merge sleep_combined & naps."""
+        stages_by_sid = self.parse_sleep_stages(z)
+        daily: Dict[str, Dict[str, Any]] = {}
+        sleep_csv = self.locate_csv(z, "com.samsung.shealth.sleep")
+        if sleep_csv:
+            h, reader = _open_samsung_csv(z, sleep_csv)
+            idx = {k: h.index(k) if k in h else -1 for k in [
+                "com.samsung.health.sleep.start_time", "com.samsung.health.sleep.end_time",
+                "com.samsung.health.sleep.datauuid", "sleep_duration", "sleep_score",
+                "total_rem_duration", "total_light_duration", "efficiency",
+                "sleep_latency", "mental_recovery", "physical_recovery",
+            ]}
+            for row in reader:
+                dt_st = _to_ist_dt(row[idx["com.samsung.health.sleep.start_time"]]) if idx["com.samsung.health.sleep.start_time"] >= 0 else None
+                dt_et = _to_ist_dt(row[idx["com.samsung.health.sleep.end_time"]]) if idx["com.samsung.health.sleep.end_time"] >= 0 else None
+                if not dt_st or not dt_et:
+                    continue
+                dur = _safe_float(row[idx["sleep_duration"]])
+                if dur <= 0:
+                    continue
+                date_ist = dt_et.strftime("%Y-%m-%d")
+                sid = row[idx["com.samsung.health.sleep.datauuid"]] if idx["com.samsung.health.sleep.datauuid"] >= 0 else ""
+                stg = stages_by_sid.get(sid)
+                if stg:
+                    awake_m, light_m, deep_m, rem_m = stg["awake"], stg["light"], stg["deep"], stg["rem"]
+                else:
+                    rem_m = _safe_float(row[idx["total_rem_duration"]]) if idx["total_rem_duration"] >= 0 else 0.0
+                    light_m = _safe_float(row[idx["total_light_duration"]]) if idx["total_light_duration"] >= 0 else 0.0
+                    deep_m = max(0.0, dur - rem_m - light_m)
+                    awake_m = 0.0
 
-                    for row in reader:
-                        if len(row) > end_idx and end_idx >= 0 and row[end_idx]:
-                            date_key = row[end_idx][:10]
-                            try:
-                                dur = float(row[dur_idx]) if dur_idx >= 0 and row[dur_idx] else 0.0
-                                score = float(row[score_idx]) if score_idx >= 0 and row[score_idx] else 0.0
-                                rem = float(row[rem_idx]) if rem_idx >= 0 and row[rem_idx] else 0.0
-                                light = float(row[light_idx]) if light_idx >= 0 and row[light_idx] else 0.0
-                                deep = max(0.0, dur - rem - light)
+                cur = daily.setdefault(date_ist, {
+                    "bedtime_ist": dt_st.strftime("%Y-%m-%d %H:%M:%S"),
+                    "waketime_ist": dt_et.strftime("%Y-%m-%d %H:%M:%S"),
+                    "session_count": 0, "total_sleep_min": 0.0, "awake_min": 0.0,
+                    "light_min": 0.0, "deep_min": 0.0, "rem_min": 0.0,
+                    "score_weighted": 0.0, "eff_weighted": 0.0, "latency_vals": [],
+                    "mental_vals": [], "physical_vals": [], "has_stage_data": False,
+                    "raw_sensor_sessions": 0, "nap_count": 0, "nap_total_min": 0.0, "nap_energy_delta": 0.0,
+                })
+                cur["bedtime_ist"] = min(cur["bedtime_ist"], dt_st.strftime("%Y-%m-%d %H:%M:%S"))
+                cur["waketime_ist"] = max(cur["waketime_ist"], dt_et.strftime("%Y-%m-%d %H:%M:%S"))
+                cur["session_count"] += 1
+                cur["total_sleep_min"] += dur
+                cur["awake_min"] += awake_m
+                cur["light_min"] += light_m
+                cur["deep_min"] += deep_m
+                cur["rem_min"] += rem_m
+                if stg:
+                    cur["has_stage_data"] = True
+                sc = _safe_float(row[idx["sleep_score"]]) if idx["sleep_score"] >= 0 else 0.0
+                eff = _safe_float(row[idx["efficiency"]]) if idx["efficiency"] >= 0 else 0.0
+                cur["score_weighted"] += sc * dur
+                cur["eff_weighted"] += eff * dur
+                for col, key in [("sleep_latency", "latency_vals"), ("mental_recovery", "mental_vals"), ("physical_recovery", "physical_vals")]:
+                    if idx[col] >= 0 and row[idx[col]]:
+                        cur[key].append(_safe_float(row[idx[col]]))
 
-                                if dur > 0:
-                                    sleep_by_date[date_key] = {
-                                        "total_sleep_min": dur,
-                                        "sleep_score": score,
-                                        "rem_sleep_min": rem,
-                                        "deep_sleep_min": deep
-                                    }
-                            except ValueError:
-                                pass
+        self._merge_combined_sleep(z, daily)
+        self._merge_raw_and_naps(z, daily)
+        for d, v in daily.items():
+            tot = max(1.0, v["total_sleep_min"])
+            v["sleep_score"] = round(v.get("combined_score") or (v["score_weighted"] / tot), 1)
+            v["efficiency"] = round(v.get("combined_eff") or (v["eff_weighted"] / tot), 1)
+            v["actual_sleep_min"] = round(max(0.0, v["total_sleep_min"] - v["awake_min"]), 1)
+            v["sleep_latency_min"] = round(sum(v["latency_vals"]) / len(v["latency_vals"]), 1) if v["latency_vals"] else 0.0
+            v["mental_recovery"] = round(sum(v["mental_vals"]) / len(v["mental_vals"]), 1) if v["mental_vals"] else 0.0
+            v["physical_recovery"] = round(sum(v["physical_vals"]) / len(v["physical_vals"]), 1) if v["physical_vals"] else 0.0
+        return daily
 
-        print(f"        Processed {len(sleep_by_date)} nights of official Samsung sleep records.")
-        return sleep_by_date
+    def _merge_combined_sleep(self, z: zipfile.ZipFile, daily: Dict[str, Dict[str, Any]]) -> None:
+        comb_csv = self.locate_csv(z, "com.samsung.shealth.sleep_combined")
+        if not comb_csv:
+            return
+        h, reader = _open_samsung_csv(z, comb_csv)
+        i_et, i_dur, i_sc, i_eff = h.index("end_time"), h.index("sleep_duration"), h.index("sleep_score"), h.index("efficiency")
+        for row in reader:
+            dt_et = _to_ist_dt(row[i_et])
+            if not dt_et:
+                continue
+            d = dt_et.strftime("%Y-%m-%d")
+            if d in daily:
+                sc = _safe_float(row[i_sc])
+                eff = _safe_float(row[i_eff])
+                dur = _safe_float(row[i_dur])
+                if sc > 0:
+                    daily[d]["combined_score"] = sc
+                if eff > 0:
+                    daily[d]["combined_eff"] = eff
+                if dur > 0:
+                    daily[d]["total_sleep_min"] = dur
 
-    def parse_vitality_and_autonomics(self, z: zipfile.ZipFile, vitality_csv: Optional[str], hrv_csv: Optional[str], hr_csv: Optional[str]) -> Dict[str, Dict[str, float]]:
-        """
-        Parses official Galaxy AI Energy Score (vitality_score), sleeping heart rate, and sleeping HRV.
-        Falls back to raw sensor readings when vitality score is not logged for a date.
-        """
-        print(f"  [2/5] Streaming Official Galaxy AI Energy Score & Autonomics...")
-        autonomics_by_date: Dict[str, Dict[str, float]] = {}
+    def _merge_raw_and_naps(self, z: zipfile.ZipFile, daily: Dict[str, Dict[str, Any]]) -> None:
+        raw_csv = self.locate_csv(z, "com.samsung.shealth.sleep_raw_data")
+        if raw_csv:
+            h, reader = _open_samsung_csv(z, raw_csv)
+            i_ut = h.index("update_time")
+            for row in reader:
+                dt = _to_ist_dt(row[i_ut])
+                if dt and dt.strftime("%Y-%m-%d") in daily:
+                    daily[dt.strftime("%Y-%m-%d")]["raw_sensor_sessions"] += 1
 
-        # 1. Official Vitality Score (Energy Score + Sleeping HR + Sleeping HRV)
-        if vitality_csv:
-            with z.open(vitality_csv) as f:
-                reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-                next(reader, None)
-                header = next(reader, None)
-                if header:
-                    dt_idx = header.index("day_time") if "day_time" in header else -1
-                    tot_idx = header.index("total_score") if "total_score" in header else -1
-                    shr_idx = header.index("shr_value") if "shr_value" in header else -1
-                    shrv_idx = header.index("shrv_value") if "shrv_value" in header else -1
+        nap_csv = self.locate_csv(z, "com.samsung.shealth.vitality.nap_data")
+        if nap_csv:
+            h, reader = _open_samsung_csv(z, nap_csv)
+            i_st, i_et, i_day = h.index("start_time"), h.index("end_time"), h.index("vitality_day_time")
+            i_sb, i_sa = h.index("score_before"), h.index("score_after")
+            for row in reader:
+                dt_st, dt_et = _to_ist_dt(row[i_st]), _to_ist_dt(row[i_et])
+                d = (row[i_day][:10] if row[i_day] else (dt_et.strftime("%Y-%m-%d") if dt_et else ""))
+                if not d or not dt_st or not dt_et:
+                    continue
+                cur = daily.setdefault(d, {
+                    "bedtime_ist": "", "waketime_ist": "", "session_count": 0,
+                    "total_sleep_min": 0.0, "awake_min": 0.0, "light_min": 0.0,
+                    "deep_min": 0.0, "rem_min": 0.0, "score_weighted": 0.0,
+                    "eff_weighted": 0.0, "latency_vals": [], "mental_vals": [],
+                    "physical_vals": [], "raw_sensor_sessions": 0,
+                    "nap_count": 0, "nap_total_min": 0.0, "nap_energy_delta": 0.0,
+                })
+                cur["nap_count"] += 1
+                cur["nap_total_min"] += round(max(0.0, (dt_et - dt_st).total_seconds() / 60.0), 1)
+                cur["nap_energy_delta"] += round(_safe_float(row[i_sa]) - _safe_float(row[i_sb]), 2)
 
-                    for row in reader:
-                        if len(row) > max(dt_idx, tot_idx) and dt_idx >= 0 and row[dt_idx]:
-                            d = row[dt_idx][:10]
-                            try:
-                                energy = round(float(row[tot_idx]), 0) if tot_idx >= 0 and row[tot_idx] else 80.0
-                                shr = round(float(row[shr_idx]), 1) if shr_idx >= 0 and row[shr_idx] else 52.0
-                                shrv = round(float(row[shrv_idx]), 1) if shrv_idx >= 0 and row[shrv_idx] else 130.0
-                                autonomics_by_date[d] = {
-                                    "energy_score": energy,
-                                    "resting_hr_bpm": shr,
-                                    "hrv_rmssd_ms": shrv
-                                }
-                            except ValueError:
-                                pass
+    def parse_vitality_and_activity(self, z: zipfile.ZipFile) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, float]]]:
+        """Parse official vitality_score (Energy Score, SHR, SHRV), step_daily_trend, and calories_burned.details."""
+        autonomics: Dict[str, Dict[str, float]] = {}
+        vit_csv = self.locate_csv(z, "com.samsung.shealth.vitality_score")
+        if vit_csv:
+            h, reader = _open_samsung_csv(z, vit_csv)
+            i_dt, i_tot, i_shr, i_shrv = h.index("day_time"), h.index("total_score"), h.index("shr_value"), h.index("shrv_value")
+            for row in reader:
+                if row[i_dt]:
+                    autonomics[row[i_dt][:10]] = {
+                        "energy_score": round(_safe_float(row[i_tot], 80.0), 1),
+                        "resting_hr_bpm": round(_safe_float(row[i_shr], 52.0), 1),
+                        "hrv_rmssd_ms": round(_safe_float(row[i_shrv], 130.0), 1),
+                    }
 
-        print(f"        Processed {len(autonomics_by_date)} days of official Galaxy AI Energy Scores & Autonomics.")
-        return autonomics_by_date
+        activity: Dict[str, Dict[str, float]] = {}
+        step_csv = self.locate_csv(z, "com.samsung.shealth.step_daily_trend")
+        if step_csv:
+            h, reader = _open_samsung_csv(z, step_csv)
+            i_dt, i_cnt, i_cal, i_src = h.index("day_time"), h.index("count"), h.index("calorie"), h.index("source_type")
+            for row in reader:
+                if row[i_src] == "-2" and row[i_dt]:
+                    d = row[i_dt][:10]
+                    activity.setdefault(d, {})["step_count"] = round(_safe_float(row[i_cnt]), 0)
+                    activity[d]["step_calories"] = round(_safe_float(row[i_cal]), 1)
 
-    def parse_steps_and_calories(self, z: zipfile.ZipFile, step_csv: str) -> Dict[str, Dict[str, float]]:
-        """
-        Parses official Samsung Health consolidated All-Devices (source_type=-2)
-        step count and active calories to prevent watch/phone double counting.
-        """
-        print(f"  [3/5] Streaming Official Consolidated All-Device Steps & Calories...")
-        steps_by_date: Dict[str, Dict[str, float]] = {}
+        cal_csv = self.locate_csv(z, "com.samsung.shealth.calories_burned.details")
+        if cal_csv:
+            h, reader = _open_samsung_csv(z, cal_csv)
+            i_dt = h.index("com.samsung.shealth.calories_burned.day_time")
+            i_act = h.index("com.samsung.shealth.calories_burned.active_calorie")
+            i_ex = h.index("total_exercise_calories")
+            for row in reader:
+                if row[i_dt]:
+                    d = row[i_dt][:10]
+                    cur = activity.setdefault(d, {})
+                    cur["active_calories"] = round(_safe_float(row[i_act]), 1)
+                    cur["exercise_calories"] = round(_safe_float(row[i_ex]), 1)
+        return autonomics, activity
 
-        with z.open(step_csv) as f:
-            reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-            next(reader, None)
-            header = next(reader, None)
-            if header:
-                dt_idx = header.index("day_time") if "day_time" in header else -1
-                cnt_idx = header.index("count") if "count" in header else -1
-                cal_idx = header.index("calorie") if "calorie" in header else -1
-                src_idx = header.index("source_type") if "source_type" in header else -1
+    def parse_skin_temp_and_spo2(self, z: zipfile.ZipFile) -> Tuple[Dict[str, float], Dict[str, Dict[str, float]]]:
+        """Parse nocturnal skin temperature (using Samsung baseline when present) and SpO2 in IST."""
+        temp_delta: Dict[str, float] = {}
+        temp_csv = self.locate_csv(z, "com.samsung.health.skin_temperature")
+        if temp_csv:
+            h, reader = _open_samsung_csv(z, temp_csv)
+            i_st, i_et, i_m1, i_base = h.index("start_time"), h.index("end_time"), h.index("stat_m1"), h.index("baseline")
+            by_date: Dict[str, List[Tuple[float, Optional[float]]]] = {}
+            for row in reader:
+                dt = _to_ist_dt(row[i_et]) or _to_ist_dt(row[i_st])
+                val = _safe_float(row[i_m1], -1.0)
+                if dt and 28.0 <= val <= 40.0:
+                    base = _safe_float(row[i_base], -1.0)
+                    by_date.setdefault(dt.strftime("%Y-%m-%d"), []).append((val, base if base > 0 else None))
+            all_vals = [v for pts in by_date.values() for v, _ in pts]
+            global_base = sum(all_vals) / len(all_vals) if all_vals else 33.5
+            for d, pts in by_date.items():
+                mean_t = sum(v for v, _ in pts) / len(pts)
+                bases = [b for _, b in pts if b is not None]
+                ref = (sum(bases) / len(bases)) if bases else global_base
+                temp_delta[d] = round(mean_t - ref, 2)
 
-                for row in reader:
-                    if len(row) > max(dt_idx, cnt_idx, cal_idx, src_idx) and dt_idx >= 0 and row[dt_idx]:
-                        # source_type -2 is consolidated total across all devices
-                        if src_idx >= 0 and row[src_idx] == "-2":
-                            d = row[dt_idx][:10]
-                            try:
-                                cnt = float(row[cnt_idx]) if row[cnt_idx] else 0.0
-                                cal = float(row[cal_idx]) if row[cal_idx] else 0.0
-                                steps_by_date[d] = {
-                                    "step_count": round(cnt, 0),
-                                    "active_calories": round(cal, 1)
-                                }
-                            except ValueError:
-                                pass
+        spo2: Dict[str, Dict[str, float]] = {}
+        spo2_csv = self.locate_csv(z, "com.samsung.shealth.tracker.oxygen_saturation")
+        if spo2_csv:
+            h, reader = _open_samsung_csv(z, spo2_csv)
+            i_et = h.index("com.samsung.health.oxygen_saturation.end_time")
+            i_sp = h.index("com.samsung.health.oxygen_saturation.spo2")
+            i_mn = h.index("com.samsung.health.oxygen_saturation.min")
+            for row in reader:
+                dt = _to_ist_dt(row[i_et])
+                val = _safe_float(row[i_sp], -1.0)
+                if dt and 70.0 <= val <= 100.0:
+                    mn = _safe_float(row[i_mn], val)
+                    spo2[dt.strftime("%Y-%m-%d")] = {"spo2_avg": round(val, 1), "spo2_min": round(mn, 1)}
+        return temp_delta, spo2
 
-        print(f"        Processed {len(steps_by_date)} days of official consolidated activity.")
-        return steps_by_date
+    def parse_workouts(self, z: zipfile.ZipFile, json_idx: Dict[str, str]) -> List[Dict[str, Any]]:
+        """Parse exercises, HR zone thresholds, and recovery heart rate curves in IST."""
+        hr_zones_by_date: Dict[str, Tuple[int, int, int]] = {}
+        hz_csv = self.locate_csv(z, "com.samsung.shealth.exercise.hr_zone")
+        if hz_csv:
+            h, reader = _open_samsung_csv(z, hz_csv)
+            i_st, i_at, i_ant, i_mx = h.index("start_time"), h.index("at"), h.index("ant"), h.index("max_hr_auto")
+            for row in reader:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    hr_zones_by_date[dt.strftime("%Y-%m-%d")] = (int(_safe_float(row[i_at])), int(_safe_float(row[i_ant])), int(_safe_float(row[i_mx])))
 
-    def parse_oxygen_saturation(self, z: zipfile.ZipFile, spo2_csv: Optional[str]) -> Dict[str, Dict[str, float]]:
-        """
-        Parses Blood Oxygen SpO2 average and lowest dip.
-        """
-        print(f"  [4/5] Streaming Blood Oxygen (SpO2) Telemetry...")
-        spo2_by_date: Dict[str, Dict[str, float]] = {}
-        if not spo2_csv:
-            return spo2_by_date
+        rec_hr_by_ex: Dict[str, float] = {}
+        rec_csv = self.locate_csv(z, "com.samsung.shealth.exercise.recovery_heart_rate")
+        if rec_csv:
+            h, reader = _open_samsung_csv(z, rec_csv)
+            i_eid, i_hrj = h.index("exercise_id"), h.index("heart_rate")
+            for row in reader:
+                blob = self._read_json(z, json_idx, row[i_hrj])
+                pts = blob.get("chart_data", []) if isinstance(blob, dict) else []
+                if len(pts) >= 2:
+                    drop = _safe_float(pts[0].get("heart_rate")) - _safe_float(pts[-1].get("heart_rate"))
+                    rec_hr_by_ex[row[i_eid]] = round(drop, 1)
 
-        with z.open(spo2_csv) as f:
-            reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-            next(reader, None)
-            header = next(reader, None)
-            if header:
-                time_col = "com.samsung.health.oxygen_saturation.start_time"
-                spo2_col = "com.samsung.health.oxygen_saturation.spo2"
-                min_col = "com.samsung.health.oxygen_saturation.min"
-                t_idx = header.index(time_col) if time_col in header else -1
-                s_idx = header.index(spo2_col) if spo2_col in header else -1
-                m_idx = header.index(min_col) if min_col in header else -1
+        ex_csv = self.locate_csv(z, "com.samsung.shealth.exercise")
+        workouts: List[Dict[str, Any]] = []
+        if not ex_csv:
+            return workouts
+        h, reader = _open_samsung_csv(z, ex_csv)
+        cols = {c: h.index(c) if c in h else -1 for c in [
+            "com.samsung.health.exercise.datauuid", "com.samsung.health.exercise.start_time",
+            "com.samsung.health.exercise.end_time", "com.samsung.health.exercise.exercise_type",
+            "com.samsung.health.exercise.duration", "com.samsung.health.exercise.calorie",
+            "com.samsung.health.exercise.distance", "com.samsung.health.exercise.mean_heart_rate",
+            "com.samsung.health.exercise.max_heart_rate", "com.samsung.health.exercise.min_heart_rate",
+            "com.samsung.health.exercise.vo2_max",
+        ]}
+        for row in reader:
+            dt_st = _to_ist_dt(row[cols["com.samsung.health.exercise.start_time"]])
+            dt_et = _to_ist_dt(row[cols["com.samsung.health.exercise.end_time"]])
+            if not dt_st:
+                continue
+            uid = row[cols["com.samsung.health.exercise.datauuid"]]
+            etype = row[cols["com.samsung.health.exercise.exercise_type"]]
+            d_ist = dt_st.strftime("%Y-%m-%d")
+            at_hr, ant_hr, mx_hr = hr_zones_by_date.get(d_ist, (0, 0, 0))
+            workouts.append({
+                "datauuid": uid, "date_ist": d_ist,
+                "start_time_ist": dt_st.strftime("%Y-%m-%d %H:%M:%S"),
+                "end_time_ist": dt_et.strftime("%Y-%m-%d %H:%M:%S") if dt_et else "",
+                "exercise_type_code": etype,
+                "exercise_name": EXERCISE_TYPE_NAMES.get(etype, f"Exercise({etype})"),
+                "duration_min": round(_safe_float(row[cols["com.samsung.health.exercise.duration"]]) / 60000.0, 1),
+                "calories": round(_safe_float(row[cols["com.samsung.health.exercise.calorie"]]), 1),
+                "distance_m": round(_safe_float(row[cols["com.samsung.health.exercise.distance"]]), 1),
+                "mean_hr": round(_safe_float(row[cols["com.samsung.health.exercise.mean_heart_rate"]]), 1),
+                "max_hr": round(_safe_float(row[cols["com.samsung.health.exercise.max_heart_rate"]]), 1),
+                "min_hr": round(_safe_float(row[cols["com.samsung.health.exercise.min_heart_rate"]]), 1),
+                "vo2_max": round(_safe_float(row[cols["com.samsung.health.exercise.vo2_max"]]), 2),
+                "recovery_hr_drop_1min": rec_hr_by_ex.get(uid, 0.0),
+                "hr_zone_at": at_hr, "hr_zone_ant": ant_hr, "hr_zone_max": mx_hr,
+            })
+        return workouts
 
-                for row in reader:
-                    if len(row) > max(t_idx, s_idx) and t_idx >= 0 and row[t_idx]:
-                        d = row[t_idx][:10]
-                        try:
-                            s_val = float(row[s_idx]) if s_idx >= 0 and row[s_idx] else 95.0
-                            m_val = float(row[m_idx]) if m_idx >= 0 and row[m_idx] else s_val
-                            if 70.0 <= s_val <= 100.0:
-                                spo2_by_date[d] = {
-                                    "spo2_avg": round(s_val, 1),
-                                    "spo2_min": round(m_val, 1)
-                                }
-                        except ValueError:
-                            pass
+    def parse_cardio_and_stress(self, z: zipfile.ZipFile, json_idx: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
+        """Aggregate stress, alerted_stress, respiratory_rate, heart_rate, HRV JSONs, ECG, breathing, mood in IST."""
+        daily: Dict[str, Dict[str, Any]] = {}
 
-        print(f"        Processed {len(spo2_by_date)} days of SpO2 telemetry.")
-        return spo2_by_date
+        def bucket(d: str) -> Dict[str, Any]:
+            return daily.setdefault(d, {
+                "stress_vals": [], "alerted_times": [], "hr_vals": [], "hr_min": [], "hr_max": [],
+                "rmssd_vals": [], "sdnn_vals": [], "hrv_sessions": 0, "resp_vals": [],
+                "ecg_count": 0, "ecg_latest_cls": "", "ecg_latest_hr": 0.0,
+                "breathing_cycles": 0, "mindfulness_min": 0.0, "mood_notes": [],
+            })
 
-    def parse_skin_temperature(self, z: zipfile.ZipFile, temp_csv: Optional[str]) -> Dict[str, float]:
-        """
-        Parses nocturnal skin temperature and computes delta relative to multi-week baseline.
-        """
-        print(f"  [5/5] Streaming Skin Temperature from {Path(temp_csv).name if temp_csv else 'none'}...")
-        temp_by_date: Dict[str, List[float]] = {}
-        if not temp_csv:
-            return {}
+        # 1. Stress + Alerted Stress
+        if (p := self.locate_csv(z, "com.samsung.shealth.stress")):
+            h, r = _open_samsung_csv(z, p)
+            i_st, i_sc = h.index("start_time"), h.index("score")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                sc = _safe_float(row[i_sc], -1.0)
+                if dt and sc >= 0:
+                    bucket(dt.strftime("%Y-%m-%d"))["stress_vals"].append(sc)
 
-        with z.open(temp_csv) as f:
-            reader = csv.reader(io.TextIOWrapper(f, "utf-8", errors="replace"))
-            next(reader, None)
-            header = next(reader, None)
-            if header:
-                time_idx = header.index("start_time") if "start_time" in header else 4
-                temp_idx = header.index("stat_m1") if "stat_m1" in header else 1
+        if (p := self.locate_csv(z, "com.samsung.shealth.alerted_stress")):
+            h, r = _open_samsung_csv(z, p)
+            i_st = h.index("start_time")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    bucket(dt.strftime("%Y-%m-%d"))["alerted_times"].append(dt.strftime("%H:%M"))
 
-                for row in reader:
-                    if len(row) > max(time_idx, temp_idx):
-                        t_str = row[time_idx]
-                        t_val = row[temp_idx]
-                        if not t_str or not t_val:
-                            continue
-                        try:
-                            t = float(t_val)
-                            if 28.0 <= t <= 40.0:
-                                d = t_str[:10]
-                                temp_by_date.setdefault(d, []).append(t)
-                        except ValueError:
-                            continue
+        # 2. Continuous Heart Rate
+        if (p := self.locate_csv(z, "com.samsung.shealth.tracker.heart_rate")):
+            h, r = _open_samsung_csv(z, p)
+            i_st = h.index("com.samsung.health.heart_rate.start_time")
+            i_hr = h.index("com.samsung.health.heart_rate.heart_rate")
+            i_mn = h.index("com.samsung.health.heart_rate.min")
+            i_mx = h.index("com.samsung.health.heart_rate.max")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                hr = _safe_float(row[i_hr], -1.0)
+                if dt and 30.0 <= hr <= 220.0:
+                    b = bucket(dt.strftime("%Y-%m-%d"))
+                    b["hr_vals"].append(hr)
+                    if (mn := _safe_float(row[i_mn], -1.0)) > 0:
+                        b["hr_min"].append(mn)
+                    if (mx := _safe_float(row[i_mx], -1.0)) > 0:
+                        b["hr_max"].append(mx)
 
-        if not temp_by_date:
-            return {}
+        # 3. Raw HRV JSONs (RMSSD & SDNN)
+        if (p := self.locate_csv(z, "com.samsung.health.hrv")):
+            h, r = _open_samsung_csv(z, p)
+            i_et, i_bd = h.index("end_time"), h.index("binning_data")
+            for row in r:
+                dt = _to_ist_dt(row[i_et])
+                pts = self._read_json(z, json_idx, row[i_bd]) if dt else None
+                if dt and isinstance(pts, list) and pts:
+                    b = bucket(dt.strftime("%Y-%m-%d"))
+                    b["hrv_sessions"] += 1
+                    for pt in pts:
+                        if isinstance(pt, dict):
+                            if (rv := _safe_float(pt.get("rmssd"), -1.0)) > 0:
+                                b["rmssd_vals"].append(rv)
+                            if (sv := _safe_float(pt.get("sdnn"), -1.0)) > 0:
+                                b["sdnn_vals"].append(sv)
 
-        daily_means = {d: (sum(v) / len(v)) for d, v in temp_by_date.items()}
-        baseline_temp = sum(daily_means.values()) / len(daily_means)
+        # 4. Respiratory Rate, ECG, Breathing, Mindfulness, Mood
+        if (p := self.locate_csv(z, "com.samsung.health.respiratory_rate")):
+            h, r = _open_samsung_csv(z, p)
+            i_et, i_av = h.index("end_time"), h.index("average")
+            for row in r:
+                dt = _to_ist_dt(row[i_et])
+                av = _safe_float(row[i_av], -1.0)
+                if dt and 5.0 <= av <= 40.0:
+                    bucket(dt.strftime("%Y-%m-%d"))["resp_vals"].append(av)
 
-        delta_by_date: Dict[str, float] = {}
-        for d, val in daily_means.items():
-            delta_by_date[d] = round(val - baseline_temp, 2)
+        if (p := self.locate_csv(z, "com.samsung.health.ecg")):
+            h, r = _open_samsung_csv(z, p)
+            i_st, i_hr, i_cl = h.index("start_time"), h.index("mean_heart_rate"), h.index("classification")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    b = bucket(dt.strftime("%Y-%m-%d"))
+                    b["ecg_count"] += 1
+                    b["ecg_latest_cls"] = str(row[i_cl])
+                    b["ecg_latest_hr"] = round(_safe_float(row[i_hr]), 1)
 
-        print(f"        Processed {len(delta_by_date)} days of nocturnal skin temp (baseline: {baseline_temp:.2f}°C).")
-        return delta_by_date
+        if (p := self.locate_csv(z, "com.samsung.shealth.breathing")):
+            h, r = _open_samsung_csv(z, p)
+            i_st, i_cy = h.index("start_time"), h.index("cycle")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    bucket(dt.strftime("%Y-%m-%d"))["breathing_cycles"] += int(_safe_float(row[i_cy]))
+
+        if (p := self.locate_csv(z, "com.samsung.shealth.mindfulness.history")):
+            h, r = _open_samsung_csv(z, p)
+            i_st, i_du = h.index("start_time"), h.index("duration")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    bucket(dt.strftime("%Y-%m-%d"))["mindfulness_min"] += round(_safe_float(row[i_du]) / 60000.0, 1)
+
+        if (p := self.locate_csv(z, "com.samsung.shealth.mood")):
+            h, r = _open_samsung_csv(z, p)
+            i_st, i_mt = h.index("start_time"), h.index("mood_type")
+            for row in r:
+                dt = _to_ist_dt(row[i_st])
+                if dt:
+                    bucket(dt.strftime("%Y-%m-%d"))["mood_notes"].append(f"mood_type={row[i_mt]}")
+        return daily
+
+    def parse_user_goals(self, z: zipfile.ZipFile) -> List[Dict[str, Any]]:
+        """Parse sleep_goal, exercise_calorie.goal, training_load.goal, and sleep_coaching summaries."""
+        goals: List[Dict[str, Any]] = []
+        if (p := self.locate_csv(z, "com.samsung.shealth.sleep_goal")):
+            h, r = _open_samsung_csv(z, p)
+            rows = list(r)
+            if rows:
+                last = rows[-1]
+                bed = _ms_to_hhmm(_safe_float(last[h.index("bed_time")]))
+                wake = _ms_to_hhmm(_safe_float(last[h.index("wake_up_time")]))
+                goals.append({
+                    "goal_type": "sleep_goal",
+                    "updated_at_ist": _to_ist_str(last[h.index("update_time")]),
+                    "target_value": f"{bed} - {wake}",
+                    "details_json": json.dumps({"bedtime_ist": bed, "waketime_ist": wake}),
+                })
+
+        if (p := self.locate_csv(z, "com.samsung.shealth.exercise_calorie.goal")):
+            h, r = _open_samsung_csv(z, p)
+            rows = list(r)
+            if rows:
+                last = rows[-1]
+                val = _safe_float(last[h.index("value")])
+                goals.append({
+                    "goal_type": "exercise_calorie_goal",
+                    "updated_at_ist": _to_ist_str(last[h.index("update_time")]),
+                    "target_value": f"{int(val)} kcal",
+                    "details_json": json.dumps({"daily_exercise_kcal": val}),
+                })
+
+        if (p := self.locate_csv(z, "com.samsung.shealth.training_load.goal")):
+            h, r = _open_samsung_csv(z, p)
+            rows = list(r)
+            if rows:
+                last = rows[-1]
+                goals.append({
+                    "goal_type": "training_load_goal",
+                    "updated_at_ist": _to_ist_str(last[h.index("update_time")]),
+                    "target_value": str(last[h.index("goal_value")]),
+                    "details_json": json.dumps({"goal_value": last[h.index("goal_value")]}),
+                })
+
+        sess_csv = self.locate_csv(z, "com.samsung.shealth.program.sleep_coaching.session")
+        miss_csv = self.locate_csv(z, "com.samsung.shealth.program.sleep_coaching.mission")
+        if sess_csv or miss_csv:
+            sess_count, done_count, total_m = 0, 0, 0
+            if sess_csv:
+                _, r = _open_samsung_csv(z, sess_csv)
+                sess_count = sum(1 for _ in r)
+            if miss_csv:
+                h, r = _open_samsung_csv(z, miss_csv)
+                i_done = h.index("is_done")
+                for row in r:
+                    total_m += 1
+                    if row[i_done] == "1":
+                        done_count += 1
+            goals.append({
+                "goal_type": "sleep_coaching_program",
+                "updated_at_ist": "",
+                "target_value": f"{done_count}/{total_m} missions",
+                "details_json": json.dumps({"sessions": sess_count, "missions_done": done_count, "missions_total": total_m}),
+            })
+        return goals
 
     def ingest(self):
         print("=" * 80)
-        print(" SAMSUNG HEALTH OFFICIAL SDK BIOMETRIC INGESTION ENGINE")
+        print(" SAMSUNG HEALTH SDK 1.1.0 IST MULTI-TABLE INGESTION ENGINE")
         print("=" * 80)
-
         zip_path = self.locate_zip()
-        print(f"Archive:       {zip_path.name} ({zip_path.stat().st_size / (1024*1024):.1f} MB)")
-        print(f"Destination:   {self.db_path}\n")
+        print(f"Archive: {zip_path.name} -> {self.db_path}")
 
         with zipfile.ZipFile(zip_path, "r") as z:
-            # Locate official Samsung files
-            sleep_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.sleep.")
-            combined_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.sleep_combined")
-            vitality_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.vitality_score")
-            hrv_csv = self.locate_csv_in_zip(z, "com.samsung.health.hrv")
-            hr_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.tracker.heart_rate")
-            temp_csv = self.locate_csv_in_zip(z, "com.samsung.health.skin_temperature")
-            step_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.step_daily_trend")
-            spo2_csv = self.locate_csv_in_zip(z, "com.samsung.shealth.tracker.oxygen_saturation")
+            json_idx = self.build_json_index(z)
+            sleep_data = self.parse_sleep_and_naps(z)
+            autonomics, activity = self.parse_vitality_and_activity(z)
+            temp_delta, spo2_data = self.parse_skin_temp_and_spo2(z)
+            workouts = self.parse_workouts(z, json_idx)
+            cardio_stress = self.parse_cardio_and_stress(z, json_idx)
+            goals = self.parse_user_goals(z)
 
-            # Parse datasets
-            sleep_data = self.parse_official_sleep(z, sleep_csv, combined_csv) if sleep_csv else {}
-            autonomics_data = self.parse_vitality_and_autonomics(z, vitality_csv, hrv_csv, hr_csv)
-            steps_data = self.parse_steps_and_calories(z, step_csv) if step_csv else {}
-            spo2_data = self.parse_oxygen_saturation(z, spo2_csv)
-            temp_data = self.parse_skin_temperature(z, temp_csv)
+        workouts_by_date: Dict[str, List[Dict[str, Any]]] = {}
+        for w in workouts:
+            workouts_by_date.setdefault(w["date_ist"], []).append(w)
 
-        # Consolidate dates
-        all_dates = sorted(list(set(
-            list(sleep_data.keys()) +
-            list(autonomics_data.keys()) +
-            list(steps_data.keys())
-        )))
+        all_dates = sorted(d for d in set(sleep_data) | set(autonomics) | set(activity) | set(cardio_stress) if d.startswith("20"))
+        user_id = zip_path.stem.split("_")[1] if "_" in zip_path.stem else "user_samsung"
 
-        all_dates = [d for d in all_dates if d.startswith("20")]
-        if not all_dates:
-            print("[ERROR] No valid biometric dates found to ingest.")
-            return
-
-        # Write to SQLite
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        cursor.execute("DROP TABLE IF EXISTS daily_biometrics;")
-        cursor.execute("""
-            CREATE TABLE daily_biometrics (
-                date TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                device_serial TEXT NOT NULL,
-                total_sleep_min REAL NOT NULL,
-                deep_sleep_min REAL NOT NULL,
-                rem_sleep_min REAL NOT NULL,
-                sleep_score REAL NOT NULL,
-                energy_score REAL NOT NULL,
-                hrv_rmssd_ms REAL NOT NULL,
-                resting_hr_bpm REAL NOT NULL,
-                skin_temp_delta_c REAL NOT NULL,
-                step_count REAL NOT NULL,
-                active_calories REAL NOT NULL,
-                spo2_avg REAL NOT NULL
-            );
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_biometrics_date ON daily_biometrics(date);")
-
-        user_id = zip_path.stem.split("_")[1] if "_" in zip_path.stem else "user_samsung"
-        device_serial = "Galaxy-Watch-7"
-
-        # Baseline calculations
-        all_hrvs = [v["hrv_rmssd_ms"] for v in autonomics_data.values() if "hrv_rmssd_ms" in v]
-        all_rhrs = [v["resting_hr_bpm"] for v in autonomics_data.values() if "resting_hr_bpm" in v]
-        median_hrv = round(sum(all_hrvs) / max(1, len(all_hrvs)), 1) if all_hrvs else 135.0
-        median_rhr = round(sum(all_rhrs) / max(1, len(all_rhrs)), 1) if all_rhrs else 50.0
-
-        rows = []
-        for d in all_dates:
-            s = sleep_data.get(d, {"total_sleep_min": 0.0, "deep_sleep_min": 0.0, "rem_sleep_min": 0.0, "sleep_score": 0.0})
-            auto = autonomics_data.get(d, {"energy_score": 80.0, "resting_hr_bpm": median_rhr, "hrv_rmssd_ms": median_hrv})
-            st = steps_data.get(d, {"step_count": 0.0, "active_calories": 0.0})
-            sp = spo2_data.get(d, {"spo2_avg": 95.0})
-            temp_val = temp_data.get(d, 0.0)
-
-            rows.append((
-                d,
-                user_id,
-                device_serial,
-                round(s["total_sleep_min"], 1),
-                round(s["deep_sleep_min"], 1),
-                round(s["rem_sleep_min"], 1),
-                round(s["sleep_score"], 1),
-                round(auto["energy_score"], 1),
-                round(auto["hrv_rmssd_ms"], 1),
-                round(auto["resting_hr_bpm"], 1),
-                round(temp_val, 2),
-                round(st["step_count"], 0),
-                round(st["active_calories"], 1),
-                round(sp["spo2_avg"], 1)
-            ))
-
-        cursor.executemany("""
-            INSERT INTO daily_biometrics (
-                date, user_id, device_serial, total_sleep_min,
-                deep_sleep_min, rem_sleep_min, sleep_score, energy_score,
-                hrv_rmssd_ms, resting_hr_bpm, skin_temp_delta_c,
-                step_count, active_calories, spo2_avg
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, rows)
-
+        self._write_tables(conn, user_id, all_dates, sleep_data, autonomics, activity, temp_delta, spo2_data, workouts, workouts_by_date, cardio_stress, goals)
         conn.commit()
         conn.close()
 
-        print("\n" + "=" * 80)
-        print(" OFFICIAL SAMSUNG HEALTH TELEMETRY INGESTION COMPLETE")
+        print(f"  * daily_biometrics:       {len(all_dates)} days ({all_dates[0]} to {all_dates[-1]} IST)")
+        print(f"  * workouts:               {len(workouts)} sessions")
+        print(f"  * daily_cardio_stress:    {len(cardio_stress)} days")
+        print(f"  * sleep_details_and_naps: {len(sleep_data)} days")
+        print(f"  * user_health_goals:      {len(goals)} goals")
         print("=" * 80)
-        print(f"  * User ID:                  {user_id}")
-        print(f"  * Total Days Ingested:      {len(rows)} days")
-        print(f"  * Telemetry Date Range:     {all_dates[0]} to {all_dates[-1]}")
-        print(f"  * Baseline Sleeping HRV:    {median_hrv} ms")
-        print(f"  * Baseline Sleeping HR:     {median_rhr} bpm")
-        print(f"  * Target Database:          {self.db_path}")
-        print("=" * 80)
+
+    def _write_tables(self, conn: sqlite3.Connection, user_id: str, all_dates: List[str],
+                      sleep_data, autonomics, activity, temp_delta, spo2_data,
+                      workouts, workouts_by_date, cardio_stress, goals) -> None:
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS user_context_memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, date TEXT,
+                event_type TEXT, trigger_reason TEXT, user_response TEXT,
+                agent_guidance TEXT, context_summary TEXT
+            );
+        """)
+        for tbl in ("daily_biometrics", "workouts", "daily_cardio_stress", "sleep_details_and_naps", "user_health_goals"):
+            cur.execute(f"DROP TABLE IF EXISTS {tbl};")
+
+        cur.execute("""
+            CREATE TABLE daily_biometrics (
+                date TEXT PRIMARY KEY, user_id TEXT NOT NULL, device_serial TEXT NOT NULL,
+                total_sleep_min REAL NOT NULL, deep_sleep_min REAL NOT NULL, rem_sleep_min REAL NOT NULL,
+                sleep_score REAL NOT NULL, energy_score REAL NOT NULL,
+                hrv_rmssd_ms REAL NOT NULL, resting_hr_bpm REAL NOT NULL, skin_temp_delta_c REAL NOT NULL,
+                step_count REAL NOT NULL, active_calories REAL NOT NULL, spo2_avg REAL NOT NULL,
+                awake_sleep_min REAL NOT NULL, light_sleep_min REAL NOT NULL, hrv_sdnn_ms REAL NOT NULL,
+                hr_day_avg_bpm REAL NOT NULL, spo2_min REAL NOT NULL, respiratory_rate_avg REAL NOT NULL,
+                stress_avg REAL NOT NULL, alerted_stress_count INTEGER NOT NULL,
+                exercise_calories REAL NOT NULL, workout_count INTEGER NOT NULL, vo2_max REAL NOT NULL
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE workouts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, datauuid TEXT, date_ist TEXT NOT NULL,
+                start_time_ist TEXT NOT NULL, end_time_ist TEXT, exercise_type_code TEXT,
+                exercise_name TEXT NOT NULL, duration_min REAL NOT NULL, calories REAL NOT NULL,
+                distance_m REAL NOT NULL, mean_hr REAL, max_hr REAL, min_hr REAL, vo2_max REAL,
+                recovery_hr_drop_1min REAL, hr_zone_at INTEGER, hr_zone_ant INTEGER, hr_zone_max INTEGER
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE daily_cardio_stress (
+                date_ist TEXT PRIMARY KEY, stress_avg REAL, stress_min REAL, stress_max REAL,
+                stress_samples INTEGER, alerted_stress_count INTEGER, alerted_stress_times_ist TEXT,
+                hr_avg_bpm REAL, hr_min_bpm REAL, hr_max_bpm REAL, hr_samples INTEGER,
+                hrv_rmssd_raw_ms REAL, hrv_sdnn_ms REAL, hrv_sessions INTEGER,
+                resp_rate_avg REAL, resp_rate_min REAL, resp_rate_max REAL,
+                ecg_count INTEGER, ecg_latest_classification TEXT, ecg_latest_hr REAL,
+                breathing_cycles INTEGER, mindfulness_min REAL, mood_notes TEXT
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE sleep_details_and_naps (
+                date_ist TEXT PRIMARY KEY, bedtime_ist TEXT, waketime_ist TEXT,
+                session_count INTEGER, total_sleep_min REAL, actual_sleep_min REAL,
+                awake_min REAL, light_min REAL, deep_min REAL, rem_min REAL,
+                sleep_score REAL, efficiency REAL, sleep_latency_min REAL,
+                mental_recovery REAL, physical_recovery REAL, raw_sensor_sessions INTEGER,
+                nap_count INTEGER, nap_total_min REAL, nap_energy_delta REAL
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE user_health_goals (
+                goal_type TEXT PRIMARY KEY, updated_at_ist TEXT,
+                target_value TEXT NOT NULL, details_json TEXT NOT NULL
+            );
+        """)
+
+        all_hrvs = [v["hrv_rmssd_ms"] for v in autonomics.values()]
+        all_rhrs = [v["resting_hr_bpm"] for v in autonomics.values()]
+        med_hrv = round(sum(all_hrvs) / len(all_hrvs), 1) if all_hrvs else 135.0
+        med_rhr = round(sum(all_rhrs) / len(all_rhrs), 1) if all_rhrs else 50.0
+
+        bio_rows = []
+        for d in all_dates:
+            s = sleep_data.get(d, {})
+            auto = autonomics.get(d, {})
+            act = activity.get(d, {})
+            cs = cardio_stress.get(d, {})
+            sp = spo2_data.get(d, {})
+            w_list = workouts_by_date.get(d, [])
+            rmssd_raw = round(sum(cs["rmssd_vals"]) / len(cs["rmssd_vals"]), 1) if cs.get("rmssd_vals") else med_hrv
+            sdnn_raw = round(sum(cs["sdnn_vals"]) / len(cs["sdnn_vals"]), 1) if cs.get("sdnn_vals") else 0.0
+            hr_avg = round(sum(cs["hr_vals"]) / len(cs["hr_vals"]), 1) if cs.get("hr_vals") else 0.0
+            resp_avg = round(sum(cs["resp_vals"]) / len(cs["resp_vals"]), 1) if cs.get("resp_vals") else 0.0
+            stress_avg = round(sum(cs["stress_vals"]) / len(cs["stress_vals"]), 1) if cs.get("stress_vals") else 0.0
+            vo2s = [w["vo2_max"] for w in w_list if w["vo2_max"] > 0]
+            bio_rows.append((
+                d, user_id, "Galaxy-Watch-7",
+                round(s.get("total_sleep_min", 0.0), 1), round(s.get("deep_min", 0.0), 1), round(s.get("rem_min", 0.0), 1),
+                round(s.get("sleep_score", 0.0), 1), round(auto.get("energy_score", 80.0), 1),
+                round(auto.get("hrv_rmssd_ms", rmssd_raw), 1), round(auto.get("resting_hr_bpm", med_rhr), 1),
+                round(temp_delta.get(d, 0.0), 2), round(act.get("step_count", 0.0), 0),
+                round(act.get("active_calories", act.get("step_calories", 0.0)), 1), round(sp.get("spo2_avg", 95.0), 1),
+                round(s.get("awake_min", 0.0), 1), round(s.get("light_min", 0.0), 1), sdnn_raw,
+                hr_avg, round(sp.get("spo2_min", 95.0), 1), resp_avg, stress_avg,
+                len(cs.get("alerted_times", [])), round(act.get("exercise_calories", 0.0), 1),
+                len(w_list), round(max(vo2s), 2) if vo2s else 0.0,
+            ))
+        cur.executemany(f"INSERT INTO daily_biometrics VALUES ({','.join('?' * 25)});", bio_rows)
+
+        cur.executemany(
+            "INSERT INTO workouts (datauuid, date_ist, start_time_ist, end_time_ist, exercise_type_code, exercise_name, "
+            "duration_min, calories, distance_m, mean_hr, max_hr, min_hr, vo2_max, recovery_hr_drop_1min, "
+            "hr_zone_at, hr_zone_ant, hr_zone_max) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+            [(w["datauuid"], w["date_ist"], w["start_time_ist"], w["end_time_ist"], w["exercise_type_code"],
+              w["exercise_name"], w["duration_min"], w["calories"], w["distance_m"], w["mean_hr"], w["max_hr"],
+              w["min_hr"], w["vo2_max"], w["recovery_hr_drop_1min"], w["hr_zone_at"], w["hr_zone_ant"], w["hr_zone_max"])
+             for w in workouts],
+        )
+
+        cs_rows = []
+        for d, cs in sorted(cardio_stress.items()):
+            if not d.startswith("20"):
+                continue
+            sv, hv, rv = cs["stress_vals"], cs["hr_vals"], cs["resp_vals"]
+            cs_rows.append((
+                d,
+                round(sum(sv) / len(sv), 1) if sv else 0.0, round(min(sv), 1) if sv else 0.0, round(max(sv), 1) if sv else 0.0, len(sv),
+                len(cs["alerted_times"]), json.dumps(cs["alerted_times"]),
+                round(sum(hv) / len(hv), 1) if hv else 0.0,
+                round(min(cs["hr_min"]), 1) if cs["hr_min"] else (round(min(hv), 1) if hv else 0.0),
+                round(max(cs["hr_max"]), 1) if cs["hr_max"] else (round(max(hv), 1) if hv else 0.0), len(hv),
+                round(sum(cs["rmssd_vals"]) / len(cs["rmssd_vals"]), 1) if cs["rmssd_vals"] else 0.0,
+                round(sum(cs["sdnn_vals"]) / len(cs["sdnn_vals"]), 1) if cs["sdnn_vals"] else 0.0,
+                cs["hrv_sessions"],
+                round(sum(rv) / len(rv), 1) if rv else 0.0, round(min(rv), 1) if rv else 0.0, round(max(rv), 1) if rv else 0.0,
+                cs["ecg_count"], cs["ecg_latest_cls"], cs["ecg_latest_hr"],
+                cs["breathing_cycles"], round(cs["mindfulness_min"], 1), json.dumps(cs["mood_notes"]),
+            ))
+        cur.executemany(f"INSERT INTO daily_cardio_stress VALUES ({','.join('?' * 23)});", cs_rows)
+
+        cur.executemany(
+            f"INSERT INTO sleep_details_and_naps VALUES ({','.join('?' * 19)});",
+            [(d, v["bedtime_ist"], v["waketime_ist"], v["session_count"], round(v["total_sleep_min"], 1),
+              v["actual_sleep_min"], round(v["awake_min"], 1), round(v["light_min"], 1), round(v["deep_min"], 1),
+              round(v["rem_min"], 1), v["sleep_score"], v["efficiency"], v["sleep_latency_min"],
+              v["mental_recovery"], v["physical_recovery"], v["raw_sensor_sessions"],
+              v["nap_count"], round(v["nap_total_min"], 1), round(v["nap_energy_delta"], 2))
+             for d, v in sorted(sleep_data.items()) if d.startswith("20")],
+        )
+        cur.executemany(
+            "INSERT INTO user_health_goals VALUES (?,?,?,?);",
+            [(g["goal_type"], g["updated_at_ist"], g["target_value"], g["details_json"]) for g in goals],
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_biometrics_date ON daily_biometrics(date);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_workouts_date ON workouts(date_ist);")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Ingest Official Samsung Health Telemetry")
-    parser.add_argument("--dir", "-d", type=str, default=str(DEFAULT_EXPORT_DIR),
-                        help="Path to directory containing the Samsung Health ZIP")
-    parser.add_argument("--db", type=str, default=str(DB_PATH),
-                        help="Path to the destination SQLite database")
+    parser = argparse.ArgumentParser(description="Ingest Official Samsung Health Telemetry (IST)")
+    parser.add_argument("--dir", "-d", type=str, default=str(DEFAULT_EXPORT_DIR))
+    parser.add_argument("--db", type=str, default=str(DB_PATH))
     args = parser.parse_args()
-
-    ingester = SamsungHealthZipIngester(export_dir=Path(args.dir), db_path=Path(args.db))
-    ingester.ingest()
+    SamsungHealthZipIngester(export_dir=Path(args.dir), db_path=Path(args.db)).ingest()
 
 
 if __name__ == "__main__":
