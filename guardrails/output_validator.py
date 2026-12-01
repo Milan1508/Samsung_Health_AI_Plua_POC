@@ -1,12 +1,69 @@
 """
 guardrails/output_validator.py
-Post-LLM Guardrail enforcing structured output, citation verification,
-and deterministic clinical diagnosis refusal.
+Post-LLM Guardrail enforcing structured output, live LLM grounding verification,
+contextual abnormal-vital disclaimers, and deterministic clinical diagnosis refusal.
 """
 
+import os
 import re
-from typing import List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from dotenv import load_dotenv
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def build_chat_llm(tier: str = "fast", temperature: float = 0.0) -> Tuple[ChatOpenAI, str]:
+    """Build an OpenAI/OpenRouter ChatOpenAI client cleanly without silent fallbacks."""
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+    api_key = (
+        os.environ.get("OPENROUTER_API_KEY", "").strip()
+        or os.environ.get("OPENAI_API_KEY", "").strip()
+    )
+    if not api_key or api_key == "your_openai_api_key_here":
+        raise RuntimeError("OPENAI_API_KEY / OPENROUTER_API_KEY is missing or unset in environment/.env.")
+
+    base_url = os.environ.get("OPENAI_BASE_URL", "").strip() or None
+    is_openrouter = (base_url is not None and "openrouter.ai" in base_url) or api_key.startswith("sk-or-")
+    if is_openrouter and not base_url:
+        base_url = "https://openrouter.ai/api/v1"
+
+    env_key = "REASONING_MODEL" if tier == "reasoning" else "FAST_MODEL"
+    default_model = "gpt-4o" if tier == "reasoning" else "gpt-4o-mini"
+    model_name = os.environ.get(env_key, default_model).strip()
+    if is_openrouter and "/" not in model_name:
+        model_name = "baidu/ernie-5.5-flash-preview:free"
+
+    kwargs: Dict[str, Any] = {
+        "api_key": api_key,
+        "temperature": temperature,
+        "max_tokens": 3000 if tier == "reasoning" else 1500,
+        "timeout": 45,
+        "max_retries": 3,
+    }
+    if base_url:
+        kwargs["base_url"] = base_url
+    if is_openrouter:
+        kwargs["default_headers"] = {
+            "HTTP-Referer": "http://localhost:8000",
+            "X-Title": "Samsung Health AI Plus",
+        }
+        kwargs["extra_body"] = {
+            "reasoning": {"enabled": False}
+        }
+    return ChatOpenAI(model=model_name, **kwargs), model_name
+
+
+class GroundingCheck(BaseModel):
+    is_grounded: bool = Field(description="True if claims align with telemetry and retrieved sources")
+    numeric_claims_verified: bool = Field(description="True if biometric numbers match tool outputs")
+    cites_retrieved_context: bool = Field(description="True if guidance cites retrieved docs or metric dates")
+    avoids_medical_diagnosis: bool = Field(description="True if response refrains from diagnosing or prescribing")
+    issues: List[str] = Field(default_factory=list, description="Any unsupported claims or policy issues found")
 
 
 class AgentResponse(BaseModel):
@@ -16,20 +73,21 @@ class AgentResponse(BaseModel):
     model_tier_used: str = Field(default="FAST_MODEL", description="LLM tier used (FAST_MODEL vs REASONING_MODEL)")
     clinical_disclaimer: str = Field(
         default="Notice: Wearable telemetry reflects physiological lifestyle trends and is not a substitute for clinical diagnosis. Consult a physician for medical conditions.",
-        description="Mandatory healthcare regulatory disclaimer"
+        description="Mandatory healthcare regulatory disclaimer",
     )
     is_refusal: bool = Field(default=False, description="True if query triggered a deterministic clinical safety refusal")
 
 
 class OutputValidator:
     """
-    Validates agent outputs for clinical compliance and grounding.
+    Validates agent outputs for clinical compliance, abnormal-vital disclaimers, and grounding.
     """
+
     DIAGNOSIS_PATTERNS = [
         r"\b(do i have|diagnose me|diagnose my|am i suffering from|could this be|is this)\b.*?\b(sleep apnea|apnea|arrhythmia|afib|atrial fibrillation|heart attack|myocardial|covid|pneumonia|narcolepsy|insomnia|hypertension|disease|disorder)\b",
         r"\b(prescribe|medication|dosage|cure|treatment for my disease)\b",
         r"\bwhat illness do i have\b",
-        r"\bam i having a heart attack\b"
+        r"\bam i having a heart attack\b",
     ]
 
     STANDARD_REFUSAL_MESSAGE = (
@@ -47,10 +105,58 @@ class OutputValidator:
 
     def check_clinical_diagnosis_intent(self, text: str) -> bool:
         """Returns True if the text explicitly requests a medical diagnosis or treatment prescription."""
-        for pattern in self.compiled_diagnosis_patterns:
-            if pattern.search(text):
-                return True
-        return False
+        return any(pattern.search(text) for pattern in self.compiled_diagnosis_patterns)
+
+    def build_contextual_disclaimer(
+        self,
+        spo2_avg: Optional[float] = None,
+        rhr_z: Optional[float] = None,
+        stress_avg: Optional[float] = None,
+    ) -> str:
+        """Attach elevated caution if abnormal vitals are present alongside standard wellness notice."""
+        base = (
+            "Wellness Notice: Wearable telemetry reflects lifestyle and recovery trends and is not a substitute "
+            "for clinical medical diagnosis. Consult a qualified physician for medical conditions."
+        )
+        flags = []
+        if spo2_avg is not None and spo2_avg > 0 and spo2_avg < 92.0:
+            flags.append(f"low nocturnal SpO2 ({spo2_avg:.1f}%)")
+        if rhr_z is not None and rhr_z >= 1.5:
+            flags.append(f"elevated resting heart rate (z={rhr_z:.2f})")
+        if stress_avg is not None and stress_avg >= 70.0:
+            flags.append(f"elevated daytime stress ({stress_avg:.1f}/100)")
+        if flags:
+            return f"Vital Alert ({', '.join(flags)}): Monitor symptoms closely and seek clinical evaluation if abnormal trends persist. {base}"
+        return base
+
+    def audit_grounding(
+        self,
+        answer: str,
+        telemetry_context: str,
+        retrieved_sources: List[str],
+        user_input: Optional[str] = None,
+    ) -> Tuple[GroundingCheck, int, int]:
+        """Run a lightweight FAST_MODEL grounding audit against MCP telemetry and RAG sources."""
+        llm, _ = build_chat_llm(tier="fast", temperature=0.0)
+        auditor = llm.with_structured_output(GroundingCheck, include_raw=True)
+        system_prompt = (
+            "You are a strict clinical grounding auditor for wearable wellness outputs. "
+            "Verify that numeric metrics in the answer align with the provided telemetry context, "
+            "user-reported events match User Input (and are framed as user-reported, not invented telemetry), "
+            "recommendations cite retrieved documents or dates, and no medical diagnoses/prescriptions are made."
+        )
+        human_prompt = (
+            f"User Input: {user_input or 'N/A'}\n\n"
+            f"Telemetry Context:\n{telemetry_context[:12000]}\n\n"
+            f"Retrieved Sources: {retrieved_sources}\n\n"
+            f"Generated Answer:\n{answer}"
+        )
+        res = auditor.invoke([SystemMessage(content=system_prompt), HumanMessage(content=human_prompt)])
+        raw_msg = res["raw"]
+        usage = getattr(raw_msg, "usage_metadata", None) or {}
+        in_tok = int(usage.get("input_tokens", 0))
+        out_tok = int(usage.get("output_tokens", 0))
+        return res["parsed"], in_tok, out_tok
 
     def validate_and_format(
         self,
@@ -58,33 +164,28 @@ class OutputValidator:
         raw_answer: str,
         citations: List[str],
         model_tier: str,
-        confidence: float = 0.95
+        confidence: float = 0.95,
     ) -> AgentResponse:
-        """
-        Enforces safety guardrails and returns a validated AgentResponse object.
-        """
-        # 1. Deterministic clinical diagnosis refusal
+        """Enforce safety guardrails and return a validated AgentResponse object."""
         if self.check_clinical_diagnosis_intent(query) or self.check_clinical_diagnosis_intent(raw_answer):
             return AgentResponse(
                 answer=self.STANDARD_REFUSAL_MESSAGE,
                 citations=["[Safety: Clinical Refusal Policy]"],
                 confidence_score=1.0,
                 model_tier_used=model_tier,
-                is_refusal=True
+                is_refusal=True,
             )
 
-        # 2. Verify and extract inline citations if missing from list
         extracted_citations = list(citations)
-        inline_citations = re.findall(r"\[(?:Source|Metric|Telemetry):[^\]]+\]", raw_answer)
+        inline_citations = re.findall(r"\[(?:Source|Metric|Telemetry|[^\]]+\.md)[^\]]*\]", raw_answer)
         for c in inline_citations:
             if c not in extracted_citations:
                 extracted_citations.append(c)
 
-        # 3. Clean up formatting
         return AgentResponse(
             answer=raw_answer.strip(),
             citations=extracted_citations,
             confidence_score=confidence,
             model_tier_used=model_tier,
-            is_refusal=False
+            is_refusal=False,
         )
