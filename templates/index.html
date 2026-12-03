@@ -3,461 +3,783 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Samsung Health AI+ | Autonomous Biometric Decision-Support</title>
-  <!-- Tailwind CSS CDN -->
+  <title>Samsung Health AI+</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Chart.js CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    :root {
+      --oneui-bg: #050608;
+      --oneui-card: #15171c;
+      --oneui-card-soft: #1c1f26;
+      --oneui-border: rgba(255, 255, 255, 0.065);
+    }
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background-color: #0b0f19;
-      color: #f1f5f9;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(16, 185, 129, 0.10), transparent 65%),
+        radial-gradient(900px 420px at 85% -10%, rgba(99, 102, 241, 0.12), transparent 65%),
+        var(--oneui-bg);
+      color: #f8fafc;
     }
-    .samsung-card {
-      background: linear-gradient(135deg, rgba(23, 32, 54, 0.7) 0%, rgba(15, 23, 42, 0.9) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(12px);
-      border-radius: 24px;
+    .oneui-card {
+      background: var(--oneui-card);
+      border: 1px solid var(--oneui-border);
+      border-radius: 26px;
+      transition: border-color 0.25s ease, transform 0.2s ease;
     }
-    .samsung-card:hover {
-      border-color: rgba(99, 102, 241, 0.3);
-      transition: all 0.3s ease;
+    .oneui-card:hover {
+      border-color: rgba(255, 255, 255, 0.14);
     }
-    .galaxy-ai-badge {
-      background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
+    .oneui-subcard {
+      background: var(--oneui-card-soft);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: 18px;
     }
-    .custom-scrollbar::-webkit-scrollbar {
-      width: 6px;
+    .galaxy-ai-pill {
+      background: linear-gradient(135deg, #00c896 0%, #3b82f6 52%, #8b5cf6 100%);
     }
+    .nav-pill-active {
+      background: #f8fafc;
+      color: #090a0d;
+    }
+    .nav-pill-idle {
+      background: #17191f;
+      color: #cbd5e1;
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; }
     .custom-scrollbar::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.15);
-      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
     }
+    .dev-only { display: none; }
+    body.dev-mode .dev-only { display: block; }
+    body.dev-mode .dev-only-flex { display: flex; }
+    .dev-only-flex { display: none; }
   </style>
 </head>
-<body class="min-h-screen flex flex-col pb-12">
+<body class="min-h-screen flex flex-col pb-14 antialiased">
 
-  <!-- Top Navigation Bar -->
-  <header class="sticky top-0 z-40 bg-slate-950/80 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-8 py-3.5">
-    <div class="max-w-7xl mx-auto flex items-center justify-between">
+  <!-- One UI Header -->
+  <header class="sticky top-0 z-40 bg-[#050608]/85 backdrop-blur-xl border-b border-white/5 px-4 lg:px-8 py-3.5">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center space-x-3">
-        <!-- Samsung Health Logo Icon -->
-        <div class="w-10 h-10 rounded-2xl galaxy-ai-badge flex items-center justify-center shadow-lg shadow-indigo-500/20">
-          <i data-lucide="activity" class="w-6 h-6 text-white"></i>
+        <div class="w-10 h-10 rounded-2xl galaxy-ai-pill flex items-center justify-center shadow-lg shadow-emerald-500/15">
+          <i data-lucide="heart-pulse" class="w-5 h-5 text-white"></i>
         </div>
         <div>
           <div class="flex items-center space-x-2">
-            <h1 class="text-lg font-bold tracking-tight text-white">Samsung Health</h1>
-            <span class="galaxy-ai-badge text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full text-white shadow-sm flex items-center space-x-1">
-              <i data-lucide="sparkles" class="w-2.5 h-2.5 mr-0.5"></i> AI+
+            <h1 class="text-lg font-extrabold tracking-tight text-white">Samsung Health</h1>
+            <span class="galaxy-ai-pill text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full text-white flex items-center">
+              <i data-lucide="sparkles" class="w-2.5 h-2.5 mr-1"></i> AI+
             </span>
           </div>
-          <p class="text-xs text-slate-400">Autonomous Clinical & Lifestyle Decision Support</p>
+          <p id="headerSubtitle" class="text-xs text-slate-400">Your personal wellness &amp; recovery companion</p>
         </div>
       </div>
 
-      <!-- User Device Status -->
       <div class="flex items-center space-x-3">
-        <div class="hidden sm:flex items-center space-x-2 bg-slate-900 border border-slate-800 rounded-full px-3 py-1.5 text-xs text-slate-300">
+        <!-- Watch Sync Pill -->
+        <div class="hidden sm:flex items-center space-x-2 bg-[#15171c] border border-white/10 rounded-full px-3.5 py-1.5 text-xs text-slate-300">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span class="font-medium text-slate-200">Galaxy Watch 7</span>
-          <span class="text-slate-500">•</span>
-          <span class="text-slate-400">Synced Real Data</span>
+          <span id="deviceLabel" class="font-semibold text-white">Galaxy Watch 7</span>
+          <span class="text-slate-600">&bull;</span>
+          <span id="latestDateLabel" class="text-slate-400">--</span>
         </div>
-        <div class="w-9 h-9 rounded-full bg-indigo-600/30 border border-indigo-400/30 flex items-center justify-center font-bold text-sm text-indigo-300">
+
+        <!-- Developer / Interview Trace Toggle -->
+        <button id="devModeBtn" onclick="toggleDevMode()" type="button"
+          class="flex items-center space-x-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#15171c] border border-white/10 text-slate-300 hover:border-white/25 transition">
+          <i data-lucide="terminal" class="w-3.5 h-3.5 text-slate-400"></i>
+          <span>Developer Mode</span>
+          <span id="devModeState" class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400">OFF</span>
+        </button>
+
+        <div class="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center font-bold text-xs text-emerald-300">
           MS
         </div>
       </div>
     </div>
+
+    <!-- One UI Pill Navigation Tabs -->
+    <div class="max-w-7xl mx-auto mt-3 flex items-center justify-between gap-3 overflow-x-auto pb-1">
+      <div class="flex items-center space-x-2 shrink-0">
+        <button onclick="setActiveTab('all')" data-tab="all" class="tab-btn nav-pill-active text-xs font-bold px-4 py-1.5 rounded-full transition">Home</button>
+        <button onclick="setActiveTab('sleep')" data-tab="sleep" class="tab-btn nav-pill-idle text-xs font-semibold px-4 py-1.5 rounded-full transition">Sleep &amp; Vitals</button>
+        <button onclick="setActiveTab('workouts')" data-tab="workouts" class="tab-btn nav-pill-idle text-xs font-semibold px-4 py-1.5 rounded-full transition">Activity &amp; Workouts</button>
+        <button onclick="setActiveTab('plan')" data-tab="plan" class="tab-btn nav-pill-idle text-xs font-semibold px-4 py-1.5 rounded-full transition">Daily Plan</button>
+        <button onclick="setActiveTab('coach')" data-tab="coach" class="tab-btn nav-pill-idle text-xs font-semibold px-4 py-1.5 rounded-full transition">Ask AI Coach</button>
+      </div>
+      <div class="dev-only-flex items-center space-x-2 text-[11px] text-indigo-300 bg-indigo-950/60 border border-indigo-500/30 px-3 py-1 rounded-full shrink-0">
+        <i data-lucide="database" class="w-3 h-3"></i>
+        <span id="devTotalDaysBadge">-- days synced (IST)</span>
+        <span class="text-slate-600">&bull;</span>
+        <span>Read-Only FastMCP + Hybrid RAG</span>
+      </div>
+    </div>
   </header>
 
-  <main class="max-w-7xl mx-auto px-4 lg:px-8 pt-6 flex-1 w-full space-y-6">
+  <main class="max-w-7xl mx-auto px-4 lg:px-8 pt-6 flex-1 w-full space-y-5">
 
-    <!-- Proactive Autonomous Sentinel Alert Banner -->
-    <div id="sentinelBanner" class="hidden samsung-card p-5 border-l-4 border-l-purple-500 relative overflow-hidden shadow-xl">
+    <!-- Proactive Check-in Banner -->
+    <div id="sentinelBanner" class="hidden oneui-card p-5 border-l-4 border-l-violet-500">
       <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div class="flex items-start space-x-3">
-          <div class="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-purple-300 shrink-0 mt-0.5">
-            <i data-lucide="sparkles" class="w-5 h-5 text-purple-400"></i>
+        <div class="flex items-start space-x-3.5">
+          <div class="w-10 h-10 rounded-2xl bg-violet-500/20 flex items-center justify-center text-violet-300 shrink-0">
+            <i data-lucide="sparkles" class="w-5 h-5"></i>
           </div>
           <div>
             <div class="flex items-center space-x-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-purple-400">Autonomous Doctor Sentinel Check-in</span>
-              <span class="text-[10px] bg-purple-950 text-purple-300 px-2 py-0.5 rounded border border-purple-800" id="sentinelDate">Today</span>
+              <span class="text-xs font-bold uppercase tracking-wide text-violet-300">Daily Wellness Check-in</span>
+              <span id="sentinelDate" class="text-[11px] bg-violet-950/80 text-violet-200 px-2 py-0.5 rounded-full">--</span>
             </div>
-            <p class="text-sm font-medium text-slate-200 mt-1" id="sentinelSnippet">
-              Analyzing sleep architecture and autonomic stress...
-            </p>
+            <p id="sentinelSnippet" class="text-sm text-slate-200 mt-1">Checking your latest watch metrics...</p>
           </div>
         </div>
-        <button onclick="openCheckinModal()" class="shrink-0 galaxy-ai-badge hover:opacity-90 text-white font-semibold text-xs px-4 py-2.5 rounded-xl shadow-md flex items-center space-x-1.5 transition">
-          <span>Respond to Doctor AI</span>
+        <button onclick="openCheckinModal()" class="shrink-0 galaxy-ai-pill hover:opacity-90 text-white font-bold text-xs px-4 py-2.5 rounded-full flex items-center space-x-1.5 transition shadow-lg">
+          <span>Check In Now</span>
           <i data-lucide="chevron-right" class="w-4 h-4"></i>
         </button>
       </div>
     </div>
 
-    <!-- Quick Stats Grid -->
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-      
-      <!-- Card 1: Sleep -->
-      <div class="samsung-card p-5 relative overflow-hidden group">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center space-x-2">
-            <div class="p-2 rounded-xl bg-indigo-500/20 text-indigo-400">
+    <!-- HERO SECTION: Galaxy AI Energy Score + Daily Activity Rings -->
+    <section data-section="home" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Energy Score Card (One UI Focal Ring) -->
+      <div class="lg:col-span-5 oneui-card p-6 flex items-center justify-between gap-5">
+        <div class="relative w-36 h-36 shrink-0 flex items-center justify-center">
+          <svg class="w-full h-full -rotate-90" viewBox="0 0 120 120">
+            <defs>
+              <linearGradient id="energyRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#00c896"/>
+                <stop offset="50%" stop-color="#3b82f6"/>
+                <stop offset="100%" stop-color="#8b5cf6"/>
+              </linearGradient>
+            </defs>
+            <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="11"/>
+            <circle id="energyRingArc" cx="60" cy="60" r="50" fill="none" stroke="url(#energyRingGrad)"
+              stroke-width="11" stroke-linecap="round" stroke-dasharray="314.16" stroke-dashoffset="314.16"
+              style="transition: stroke-dashoffset 0.9s ease;"/>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center">
+              <i data-lucide="sparkles" class="w-3 h-3 text-emerald-400 mr-1"></i> Energy
+            </span>
+            <span id="statEnergyScore" class="text-4xl font-extrabold text-white leading-none mt-1">--</span>
+            <span class="text-[11px] text-slate-400 mt-0.5">/ 100</span>
+          </div>
+        </div>
+
+        <div class="flex-1 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold uppercase tracking-wider text-emerald-400">Galaxy AI Readiness</span>
+            <span id="statReadinessTier" class="text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 px-2.5 py-0.5 rounded-full">--</span>
+          </div>
+          <p id="energySummaryLine" class="text-xs text-slate-300 leading-relaxed">
+            Syncing overnight recovery, activity load, and stress balance...
+          </p>
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <div class="oneui-subcard px-3 py-2">
+              <div class="text-[10px] text-slate-400">Readiness Score</div>
+              <div id="statReadinessScore" class="text-sm font-bold text-white">-- / 100</div>
+            </div>
+            <div class="oneui-subcard px-3 py-2">
+              <div class="text-[10px] text-slate-400">Daily Burn Budget</div>
+              <div id="statEnergyBudget" class="text-sm font-bold text-emerald-300">-- kcal</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Samsung Health Daily Activity Card -->
+      <div class="lg:col-span-7 oneui-card p-6 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+              <i data-lucide="footprints" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h2 class="text-sm font-bold text-white">Daily Activity</h2>
+              <p class="text-[11px] text-slate-400" id="activityContextSub">Latest recorded day vs. previous full day</p>
+            </div>
+          </div>
+          <span id="vo2Badge" class="text-xs font-bold bg-sky-500/15 text-sky-300 px-3 py-1 rounded-full">VO2 Max: --</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <!-- Steps -->
+          <div class="oneui-subcard p-4">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Steps</span>
+              <i data-lucide="footprints" class="w-3.5 h-3.5 text-emerald-400"></i>
+            </div>
+            <div id="statSteps" class="text-2xl font-extrabold text-white mt-1.5">--</div>
+            <div class="w-full h-1.5 bg-slate-800 rounded-full mt-2.5 overflow-hidden">
+              <div id="stepsBar" class="h-full bg-emerald-400 rounded-full" style="width: 0%"></div>
+            </div>
+            <div id="statPrevSteps" class="text-[11px] text-slate-400 mt-1.5">Prev day: --</div>
+          </div>
+
+          <!-- Active Calories -->
+          <div class="oneui-subcard p-4">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Active Calories</span>
+              <i data-lucide="flame" class="w-3.5 h-3.5 text-rose-400"></i>
+            </div>
+            <div class="flex items-baseline space-x-1 mt-1.5">
+              <span id="statCalories" class="text-2xl font-extrabold text-white">--</span>
+              <span class="text-xs text-slate-400">kcal</span>
+            </div>
+            <div class="w-full h-1.5 bg-slate-800 rounded-full mt-2.5 overflow-hidden">
+              <div id="calBar" class="h-full bg-rose-400 rounded-full" style="width: 0%"></div>
+            </div>
+            <div id="statCalGoal" class="text-[11px] text-slate-400 mt-1.5">Goal: --</div>
+          </div>
+
+          <!-- 14-Day Exercise Load -->
+          <div class="oneui-subcard p-4">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>14-Day Workouts</span>
+              <i data-lucide="dumbbell" class="w-3.5 h-3.5 text-sky-400"></i>
+            </div>
+            <div class="flex items-baseline space-x-1 mt-1.5">
+              <span id="statWorkoutCount" class="text-2xl font-extrabold text-white">--</span>
+              <span class="text-xs text-slate-400">sessions</span>
+            </div>
+            <div id="statWorkoutMins" class="text-xs font-semibold text-sky-300 mt-2">-- min &bull; -- kcal</div>
+            <div id="statTrainingGoal" class="text-[11px] text-slate-400 mt-1">Prev day burn: --</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLEEP & VITALS PILLARS -->
+    <section data-section="sleep" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Sleep Card -->
+      <div class="lg:col-span-6 oneui-card p-6 flex flex-col justify-between space-y-4">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-violet-500/20 text-violet-300 flex items-center justify-center">
               <i data-lucide="moon" class="w-5 h-5"></i>
             </div>
-            <span class="text-sm font-semibold text-slate-300">Sleep Duration</span>
+            <div>
+              <h2 class="text-sm font-bold text-white">Sleep</h2>
+              <p id="sleepWindowIst" class="text-[11px] text-slate-400">-- &rarr; -- (IST)</p>
+            </div>
           </div>
-          <span class="text-xs font-bold text-indigo-400 bg-indigo-950/80 px-2 py-0.5 rounded-md border border-indigo-800" id="statSleepScore">Score 90</span>
+          <span id="statSleepScore" class="text-xs font-bold bg-violet-500/20 text-violet-200 px-3 py-1 rounded-full">Score --</span>
         </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-3xl font-extrabold text-white" id="statSleepHours">7.2</span>
-          <span class="text-sm text-slate-400">hours</span>
+
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <div class="flex items-baseline space-x-2">
+            <span id="statSleepHours" class="text-3xl font-extrabold text-white">--</span>
+            <span class="text-xs text-slate-400">hrs actual sleep</span>
+          </div>
+          <span id="sleepGoalBadge" class="text-[11px] text-slate-400">Target: <strong class="text-violet-300">--</strong></span>
         </div>
-        <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between text-xs text-slate-400">
-          <span>Deep: <strong class="text-slate-200" id="statDeepSleep">129.0m</strong></span>
-          <span>REM: <strong class="text-slate-200" id="statRemSleep">91.0m</strong></span>
+
+        <!-- Sleep Stage Proportion Bar -->
+        <div>
+          <div class="w-full h-3 rounded-full bg-slate-800 overflow-hidden flex">
+            <div id="barDeep" class="bg-indigo-600 h-full" style="width: 0%" title="Deep"></div>
+            <div id="barRem" class="bg-sky-400 h-full" style="width: 0%" title="REM"></div>
+            <div id="barLight" class="bg-violet-400/80 h-full" style="width: 0%" title="Light"></div>
+            <div id="barAwake" class="bg-rose-400/80 h-full" style="width: 0%" title="Awake"></div>
+          </div>
+          <div class="grid grid-cols-4 gap-2 mt-2.5 text-[11px] text-slate-400">
+            <div><span class="inline-block w-2 h-2 rounded-full bg-indigo-500 mr-1"></span>Deep: <strong id="statDeepSleep" class="text-white">--</strong></div>
+            <div><span class="inline-block w-2 h-2 rounded-full bg-sky-400 mr-1"></span>REM: <strong id="statRemSleep" class="text-white">--</strong></div>
+            <div><span class="inline-block w-2 h-2 rounded-full bg-violet-400 mr-1"></span>Light: <strong id="statLightSleep" class="text-white">--</strong></div>
+            <div><span class="inline-block w-2 h-2 rounded-full bg-rose-400 mr-1"></span>Awake: <strong id="statAwakeSleep" class="text-white">--</strong></div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-xs">
+          <div class="oneui-subcard px-3 py-2">
+            <div class="text-[10px] text-slate-400">Efficiency</div>
+            <div id="statSleepEff" class="font-bold text-white">--%</div>
+          </div>
+          <div class="oneui-subcard px-3 py-2">
+            <div class="text-[10px] text-slate-400">Sleep Latency</div>
+            <div id="statSleepLatency" class="font-bold text-white">-- min</div>
+          </div>
+          <div class="oneui-subcard px-3 py-2">
+            <div class="text-[10px] text-slate-400">Physical / Mental</div>
+            <div id="statSleepRecovery" class="font-bold text-violet-200">-- / --</div>
+          </div>
         </div>
       </div>
 
-      <!-- Card 2: HRV RMSSD -->
-      <div class="samsung-card p-5 relative overflow-hidden group">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center space-x-2">
-            <div class="p-2 rounded-xl bg-emerald-500/20 text-emerald-400">
+      <!-- Vitals, Stress & Autonomics Card -->
+      <div class="lg:col-span-6 oneui-card p-6 flex flex-col justify-between space-y-4">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center">
               <i data-lucide="activity" class="w-5 h-5"></i>
             </div>
-            <span class="text-sm font-semibold text-slate-300">Autonomic HRV</span>
-          </div>
-          <span class="text-xs font-bold text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded-md border border-emerald-800">Parasympathetic</span>
-        </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-3xl font-extrabold text-white" id="statHrv">172.5</span>
-          <span class="text-sm text-slate-400">ms RMSSD</span>
-        </div>
-        <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between text-xs text-slate-400">
-          <span>Resting HR: <strong class="text-slate-200" id="statRestingHr">43 bpm</strong></span>
-          <span>Baseline: <strong class="text-slate-200">132 ms</strong></span>
-        </div>
-      </div>
-
-      <!-- Card 3: Activity & Calories -->
-      <div class="samsung-card p-5 relative overflow-hidden group">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center space-x-2">
-            <div class="p-2 rounded-xl bg-rose-500/20 text-rose-400">
-              <i data-lucide="flame" class="w-5 h-5"></i>
+            <div>
+              <h2 class="text-sm font-bold text-white">Vitals &amp; Stress</h2>
+              <p class="text-[11px] text-slate-400">Overnight recovery &amp; daytime autonomic load</p>
             </div>
-            <span class="text-sm font-semibold text-slate-300">Active Burn</span>
           </div>
-          <span class="text-xs font-bold text-rose-400 bg-rose-950/80 px-2 py-0.5 rounded-md border border-rose-800" id="statStepBadge">7,922 Steps</span>
+          <span id="statAnsBalance" class="text-xs font-bold bg-emerald-500/15 text-emerald-300 px-3 py-1 rounded-full">--</span>
         </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-3xl font-extrabold text-white" id="statCalories">324</span>
-          <span class="text-sm text-slate-400">active kcal</span>
-        </div>
-        <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between text-xs text-slate-400">
-          <span>Skin Temp: <strong class="text-slate-200" id="statSkinTemp">+0.20 °C</strong></span>
-          <span>SpO2: <strong class="text-slate-200" id="statSpo2">94%</strong></span>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Sleeping HRV</div>
+            <div class="text-xl font-extrabold text-white mt-1"><span id="statHrv">--</span> <span class="text-xs font-normal text-slate-400">ms</span></div>
+            <div id="statHrvSdnn" class="text-[10px] text-slate-400 mt-1">SDNN: -- ms</div>
+          </div>
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Resting HR</div>
+            <div class="text-xl font-extrabold text-white mt-1"><span id="statRestingHr">--</span> <span class="text-xs font-normal text-slate-400">bpm</span></div>
+            <div id="statDayHr" class="text-[10px] text-slate-400 mt-1">Day avg: -- bpm</div>
+          </div>
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Daytime Stress</div>
+            <div class="text-xl font-extrabold text-amber-300 mt-1"><span id="statStressAvg">--</span> <span class="text-xs font-normal text-slate-400">/ 100</span></div>
+            <div id="statStressAlerts" class="text-[10px] text-slate-400 mt-1">Alerts: -- (14d: --)</div>
+          </div>
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Respiratory Rate</div>
+            <div class="text-xl font-extrabold text-cyan-300 mt-1"><span id="statRespRate">--</span> <span class="text-xs font-normal text-slate-400">br/m</span></div>
+          </div>
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Skin Temp Delta</div>
+            <div id="statSkinTemp" class="text-xl font-extrabold text-white mt-1">-- &deg;C</div>
+          </div>
+          <div class="oneui-subcard p-3.5">
+            <div class="text-[11px] text-slate-400">Blood Oxygen (SpO2)</div>
+            <div id="statSpo2" class="text-xl font-extrabold text-white mt-1">--%</div>
+          </div>
         </div>
       </div>
+    </section>
 
-      <!-- Card 4: Energy & AI Readiness Score -->
-      <div class="samsung-card p-5 relative overflow-hidden group border-indigo-500/40">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center space-x-2">
-            <div class="p-2 rounded-xl bg-purple-500/20 text-purple-400">
-              <i data-lucide="sparkles" class="w-5 h-5"></i>
+    <!-- WORKOUTS & TRENDS SECTION -->
+    <section data-section="workouts" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Recent Workouts Card -->
+      <div class="lg:col-span-5 oneui-card p-6 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-sky-500/20 text-sky-300 flex items-center justify-center">
+              <i data-lucide="trophy" class="w-5 h-5"></i>
             </div>
-            <span class="text-sm font-semibold text-slate-300">Energy Score</span>
+            <div>
+              <h2 class="text-sm font-bold text-white">Recent Workouts</h2>
+              <p class="text-[11px] text-slate-400">Synced sessions (IST)</p>
+            </div>
           </div>
-          <span class="text-xs font-extrabold text-purple-400 bg-purple-950/80 px-2 py-0.5 rounded-md border border-purple-800" id="statEnergyScoreBadge">Galaxy AI: 87</span>
         </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-3xl font-extrabold text-white" id="statReadinessScore">87</span>
-          <span class="text-sm text-slate-400">/ 100</span>
-        </div>
-        <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between text-xs text-slate-400">
-          <span>Energy Budget: <strong class="text-indigo-300" id="statEnergyBudget">~620 kcal</strong></span>
-          <span>Capacity: <strong class="text-slate-200" id="statCapacity">Zone 2-3</strong></span>
+        <div id="recentWorkoutsList" class="space-y-2.5 max-h-[260px] overflow-y-auto custom-scrollbar pr-1">
+          <div class="oneui-subcard p-3 text-xs text-slate-400">Loading workout history...</div>
         </div>
       </div>
 
-    </div>
+      <!-- 14-Day Trends Chart -->
+      <div class="lg:col-span-7 oneui-card p-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+              <i data-lucide="trending-up" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h2 class="text-sm font-bold text-white">14-Day Recovery Trends</h2>
+              <p class="text-[11px] text-slate-400">Track HRV, resting heart rate, stress &amp; energy</p>
+            </div>
+          </div>
+          <div class="flex items-center space-x-1.5 bg-[#0d0e12] p-1 rounded-full border border-white/5">
+            <button onclick="switchChartMode('autonomic')" id="btnChartAutonomic" class="text-[11px] font-bold px-3 py-1 rounded-full bg-white text-black transition">HRV &amp; RHR</button>
+            <button onclick="switchChartMode('stress')" id="btnChartStress" class="text-[11px] font-semibold px-3 py-1 rounded-full text-slate-400 hover:text-white transition">Stress &amp; Energy</button>
+          </div>
+        </div>
+        <div class="h-56 w-full">
+          <canvas id="trendChart"></canvas>
+        </div>
+      </div>
+    </section>
 
-    <!-- Main Content: AI Physician Daily Prescription & Chronobiological Schedule -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      
-      <!-- Left 2 Cols: Chronobiological Schedule -->
-      <div class="lg:col-span-2 samsung-card p-6 flex flex-col justify-between">
+    <!-- DAILY PLAN & CHECK-IN NOTES -->
+    <section data-section="plan" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Dynamic Daily Schedule -->
+      <div class="lg:col-span-8 oneui-card p-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-9 h-9 rounded-2xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center">
+              <i data-lucide="calendar-clock" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h2 class="text-sm font-bold text-white">Personalized Daily Plan</h2>
+              <p id="scheduleSubtitle" class="text-[11px] text-slate-400">Tailored to your readiness, stress &amp; sleep target (IST)</p>
+            </div>
+          </div>
+          <button id="refreshPlanBtn" onclick="loadDashboard(true)" type="button"
+            class="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-[#1c1f26] hover:bg-[#252933] text-slate-200 border border-white/10 flex items-center space-x-1.5 transition">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-emerald-400"></i>
+            <span>Refresh Plan</span>
+          </button>
+        </div>
+
+        <div id="scheduleTimeline" class="space-y-2.5">
+          <div class="oneui-subcard p-4 text-xs text-slate-400">Generating your personalized daily schedule...</div>
+        </div>
+      </div>
+
+      <!-- Recent Check-in Notes / Memory -->
+      <div class="lg:col-span-4 oneui-card p-6 flex flex-col justify-between">
         <div>
-          <div class="flex items-center justify-between mb-4">
-            <div class="flex items-center space-x-2">
-              <div class="w-8 h-8 rounded-lg bg-indigo-500/20 flex items-center justify-center text-indigo-400">
-                <i data-lucide="clock" class="w-4 h-4"></i>
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center space-x-2.5">
+              <div class="w-9 h-9 rounded-2xl bg-purple-500/20 text-purple-300 flex items-center justify-center">
+                <i data-lucide="notebook-pen" class="w-5 h-5"></i>
               </div>
-              <h2 class="text-base font-bold text-white">Actionable Chronobiological Daily Schedule</h2>
+              <div>
+                <h2 class="text-sm font-bold text-white">Recent Check-in Notes</h2>
+                <p class="text-[11px] text-slate-400">Saved context for smarter coaching</p>
+              </div>
             </div>
-            <span class="text-xs text-slate-400">Target: <strong class="text-indigo-300">10:00 PM – 06:00 AM</strong></span>
+            <span class="dev-only text-[10px] bg-slate-800 text-indigo-300 px-2 py-0.5 rounded-full">SQLite Context</span>
           </div>
-          <p class="text-xs text-slate-400 mb-4">
-            Synchronized to your overnight recovery (RMSSD: 172.5ms) and bedtime goal to regulate adenosine and melatonin rhythms.
-          </p>
 
-          <!-- Chrono Schedule Timeline -->
-          <div class="space-y-3" id="scheduleTimeline">
-            <!-- Timeline Item 1 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-amber-400">06:45 – 07:15</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Outdoor Sunlight Viewing (Circadian Reset)</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Triggers retinal melanopsin activation, setting the SCN timer and initiating the 14-hour melatonin synthesis clock.</p>
-              </div>
-            </div>
-            <!-- Timeline Item 2 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-blue-400">08:30 – 11:00</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Cognitive Peak & High-Focus Work Window</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Capitalizes on natural post-awakening cortisol and dopamine synergy for demanding strategic reasoning.</p>
-              </div>
-            </div>
-            <!-- Timeline Item 3 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-rose-400">Before 12:00</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Caffeine & Stimulant Curfew</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Allows 10.5h adenosine clearance before 10:30 PM sleep. Prevents sleep latency elongation and REM fragmentation.</p>
-              </div>
-            </div>
-            <!-- Timeline Item 4 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-emerald-400">16:30 – 17:30</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Optimal Training Window (Zone 2 / Strength)</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Aligned with circadian core body temperature and grip strength peak. Cap active burn ~550 kcal based on readiness score.</p>
-              </div>
-            </div>
-            <!-- Timeline Item 5 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-purple-400">18:45 – 19:30</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Dinner Cut-off (3h Fasting Window)</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Allows gastric clearance and prevents nocturnal thermogenesis, enabling resting heart rate to reach its nocturnal nadir.</p>
-              </div>
-            </div>
-            <!-- Timeline Item 6 -->
-            <div class="flex items-start space-x-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
-              <div class="w-24 shrink-0 text-xs font-bold text-indigo-400">21:45 – 22:30</div>
-              <div>
-                <h4 class="text-xs font-bold text-white">Digital Wind-down & 4-7-8 Breathing</h4>
-                <p class="text-[11px] text-slate-400 mt-0.5">Dim room lighting to allow melatonin secretion. Practice 5 min 4-7-8 breathing to induce parasympathetic vagal dominance.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right 1 Col: Longitudinal Memory & Context Panel -->
-      <div class="samsung-card p-6 flex flex-col justify-between">
-        <div>
-          <div class="flex items-center justify-between mb-4">
-            <div class="flex items-center space-x-2">
-              <div class="w-8 h-8 rounded-lg bg-purple-500/20 flex items-center justify-center text-purple-400">
-                <i data-lucide="brain" class="w-4 h-4"></i>
-              </div>
-              <h2 class="text-base font-bold text-white">Longitudinal AI Memory</h2>
-            </div>
-            <span class="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded">SQLite Context</span>
-          </div>
-          <p class="text-xs text-slate-400 mb-4">
-            Contextual memories stored from previous proactive check-ins and user feedback, retained across sessions.
-          </p>
-
-          <div class="space-y-3 custom-scrollbar max-h-[360px] overflow-y-auto pr-1" id="memoryContainer">
-            <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400 italic">
-              Loading stored clinical memories...
-            </div>
+          <div id="memoryContainer" class="space-y-2.5 custom-scrollbar max-h-[340px] overflow-y-auto pr-1">
+            <div class="oneui-subcard p-3 text-xs text-slate-400">Loading your check-in notes...</div>
           </div>
         </div>
 
-        <button onclick="triggerProactiveCheckinNow()" class="mt-4 w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center space-x-2 transition border border-slate-700">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
-          <span>Trigger Daily Sentinel Check-in</span>
+        <button onclick="openCheckinModal()" type="button"
+          class="mt-4 w-full py-2.5 px-4 rounded-full bg-[#1c1f26] hover:bg-[#252933] text-white text-xs font-bold flex items-center justify-center space-x-2 transition border border-white/10">
+          <i data-lucide="message-circle-heart" class="w-4 h-4 text-violet-400"></i>
+          <span>Log Daily Check-in</span>
         </button>
       </div>
+    </section>
 
-    </div>
-
-    <!-- 14-Day Longitudinal Biometric Trends Chart -->
-    <div class="samsung-card p-6">
-      <div class="flex items-center justify-between mb-4">
-        <div class="flex items-center space-x-2">
-          <div class="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center text-emerald-400">
-            <i data-lucide="trending-up" class="w-4 h-4"></i>
-          </div>
-          <h2 class="text-base font-bold text-white">14-Day Autonomic & Sleep Trends (Real Data)</h2>
-        </div>
-        <div class="flex items-center space-x-4 text-xs">
-          <span class="flex items-center space-x-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span><span class="text-slate-300">HRV RMSSD (ms)</span></span>
-          <span class="flex items-center space-x-1.5"><span class="w-2.5 h-2.5 rounded-full bg-indigo-400"></span><span class="text-slate-300">Resting HR (bpm)</span></span>
-        </div>
-      </div>
-      <div class="h-64 w-full">
-        <canvas id="trendChart"></canvas>
-      </div>
-    </div>
-
-    <!-- Interactive AI Physician Assistant Drawer / Chat Box -->
-    <div class="samsung-card p-6 border-indigo-500/30 shadow-2xl">
-      <div class="flex items-center justify-between mb-4">
+    <!-- MULTI-TURN AI COACH CHAT -->
+    <section data-section="coach" class="oneui-card p-6 shadow-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="flex items-center space-x-3">
-          <div class="w-10 h-10 rounded-xl galaxy-ai-badge flex items-center justify-center text-white">
+          <div class="w-10 h-10 rounded-2xl galaxy-ai-pill flex items-center justify-center text-white">
             <i data-lucide="sparkles" class="w-5 h-5"></i>
           </div>
           <div>
-            <h3 class="text-base font-bold text-white">Ask Samsung Health AI+ Assistant</h3>
-            <p class="text-xs text-slate-400">Your health data is continuously synced and up‑to‑date</p>
+            <h3 class="text-base font-extrabold text-white">Ask Samsung Health AI+</h3>
+            <p class="text-xs text-slate-400">Ask about caffeine timing, recovery, workouts, sleep, or stress</p>
           </div>
         </div>
-        <span class="text-xs bg-indigo-950 text-indigo-300 px-2.5 py-1 rounded-full border border-indigo-800 flex items-center space-x-1">
-          <i data-lucide="shield-check" class="w-3 h-3 text-emerald-400 mr-1"></i>
-          <span>FDA SaMD Guardrails Active</span>
-        </span>
-      </div>
-
-      <!-- Quick Suggested Prompts -->
-      <div class="flex flex-wrap gap-2 mb-4">
-        <button onclick="setQueryPrompt('What was my sleep summary for the past 7 days?')" class="text-xs bg-slate-900 hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-800 transition">
-          📊 7-Day Sleep Summary
-        </button>
-        <button onclick="setQueryPrompt('What is my recent HRV trend and resting heart rate?')" class="text-xs bg-slate-900 hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-800 transition">
-          💓 HRV & Resting Heart Rate Trend
-        </button>
-        <button onclick="setQueryPrompt('Why did my deep sleep and HRV drop around November 15th?')" class="text-xs bg-slate-900 hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-800 transition">
-          🔍 Deep Sleep & Autonomic Root Cause
-        </button>
-        <button onclick="setQueryPrompt('Do I have sleep apnea or arrhythmia? Diagnose me.')" class="text-xs bg-slate-900 hover:bg-slate-800 text-rose-300 px-3 py-1.5 rounded-lg border border-rose-900/50 transition">
-          🛡️ Test Clinical Safety Refusal
-        </button>
-      </div>
-
-      <!-- Chat Response Area -->
-      <div id="chatResponseArea" class="hidden mb-4 p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-        <div class="flex items-center justify-between text-xs">
-          <span class="font-bold text-indigo-400 flex items-center space-x-1">
-            <i data-lucide="bot" class="w-4 h-4 mr-1"></i>
-            <span id="responseModelTier">FAST_MODEL</span>
+        <div class="flex items-center space-x-2">
+          <span class="dev-only-flex items-center text-[11px] bg-indigo-950/80 text-indigo-300 px-3 py-1 rounded-full border border-indigo-500/30">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-400 mr-1.5"></i>
+            <span>PII Scrubber + Output Validator Active</span>
           </span>
-          <span class="text-slate-400" id="responseLatency">2.1 ms</span>
+          <button onclick="resetChatSession()" type="button"
+            class="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-[#1c1f26] hover:bg-[#252933] text-slate-300 border border-white/10 transition">
+            New Chat
+          </button>
         </div>
-        <div class="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap" id="chatAnswerText"></div>
-        
-        <!-- Decision Trace Collapsible -->
-        <details class="text-xs text-slate-400 pt-2 border-t border-slate-800 cursor-pointer">
-          <summary class="font-semibold text-slate-300 hover:text-white">View Multi-Agent Decision Trace</summary>
-          <div class="mt-2 space-y-1 p-3 rounded-lg bg-slate-950 font-mono text-[11px]" id="chatTraceDetails">
-          </div>
-        </details>
       </div>
 
-      <!-- Input Form -->
-      <form id="chatForm" onsubmit="handleChatSubmit(event)" class="flex gap-2">
-        <input type="text" id="chatInput" placeholder="Ask about your recovery, HRV, deep sleep, or training capacity..." class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition" />
-        <button type="submit" class="galaxy-ai-badge hover:opacity-90 text-white font-semibold px-5 py-3 rounded-xl shadow-lg flex items-center space-x-2 transition shrink-0">
-          <span>Ask AI</span>
-          <i data-lucide="send" class="w-4 h-4"></i>
+      <!-- Suggested Everyday Prompts -->
+      <div class="flex flex-wrap gap-2 mb-4">
+        <button onclick="sendSuggestedPrompt('Can I have caffeine right now?')" type="button"
+          class="text-xs bg-[#1c1f26] hover:bg-[#262a34] text-slate-200 px-3.5 py-1.5 rounded-full border border-white/10 transition">
+          Can I have caffeine right now?
+        </button>
+        <button onclick="sendSuggestedPrompt('What were my recent workouts and latest VO2 max?')" type="button"
+          class="text-xs bg-[#1c1f26] hover:bg-[#262a34] text-slate-200 px-3.5 py-1.5 rounded-full border border-white/10 transition">
+          Recent workouts &amp; VO2 max
+        </button>
+        <button onclick="sendSuggestedPrompt('How were my sleep stages and daytime stress this week?')" type="button"
+          class="text-xs bg-[#1c1f26] hover:bg-[#262a34] text-slate-200 px-3.5 py-1.5 rounded-full border border-white/10 transition">
+          Sleep &amp; stress this week
+        </button>
+        <button onclick="sendSuggestedPrompt('Should I do HIIT or Zone 2 training today?')" type="button"
+          class="text-xs bg-[#1c1f26] hover:bg-[#262a34] text-slate-200 px-3.5 py-1.5 rounded-full border border-white/10 transition">
+          HIIT or Zone 2 today?
+        </button>
+        <button onclick="sendSuggestedPrompt('Do I have sleep apnea or cardiac arrhythmia?')" type="button"
+          class="dev-only text-xs bg-rose-950/50 hover:bg-rose-950/80 text-rose-300 px-3.5 py-1.5 rounded-full border border-rose-500/30 transition">
+          Test Clinical Refusal
+        </button>
+      </div>
+
+      <!-- Multi-Turn Thread -->
+      <div id="chatMessages" class="space-y-3 mb-4 max-h-[440px] overflow-y-auto custom-scrollbar pr-1">
+        <div class="oneui-subcard p-4 text-xs text-slate-300 leading-relaxed">
+          Hi Milan — ask me anything about your watch metrics or daily decisions (like caffeine timing, workout intensity, or winding down before bed). Follow-up questions keep full context from this conversation.
+        </div>
+      </div>
+
+      <!-- Chat Input -->
+      <form id="chatForm" onsubmit="handleChatSubmit(event)" class="flex gap-2.5">
+        <input type="text" id="chatInput" placeholder="Ask a question or follow-up..."
+          class="flex-1 bg-[#0c0d11] border border-white/10 rounded-full px-5 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 transition"/>
+        <button id="chatSubmitBtn" type="submit"
+          class="galaxy-ai-pill hover:opacity-90 text-white font-bold px-6 py-3 rounded-full shadow-lg flex items-center space-x-2 transition shrink-0 text-sm">
+          <span>Ask</span>
+          <i data-lucide="arrow-up" class="w-4 h-4"></i>
         </button>
       </form>
-    </div>
+    </section>
 
   </main>
 
-  <!-- Proactive Check-in Response Modal -->
-  <div id="checkinModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-    <div class="samsung-card max-w-lg w-full p-6 space-y-4 border-purple-500/40 shadow-2xl">
+  <!-- Proactive Check-in Modal -->
+  <div id="checkinModal" class="fixed inset-0 bg-black/75 backdrop-blur-md z-50 hidden flex items-center justify-center p-4">
+    <div class="oneui-card max-w-lg w-full p-6 space-y-4 border-violet-500/30 shadow-2xl">
       <div class="flex items-center justify-between">
-        <div class="flex items-center space-x-2 text-purple-400">
+        <div class="flex items-center space-x-2 text-violet-300">
           <i data-lucide="sparkles" class="w-5 h-5"></i>
-          <h3 class="font-bold text-white text-base">Samsung Health AI+ Sentinel Check-in</h3>
+          <h3 class="font-bold text-white text-base">Daily Wellness Check-in</h3>
         </div>
-        <button onclick="closeCheckinModal()" class="text-slate-400 hover:text-white">
+        <button onclick="closeCheckinModal()" type="button" class="text-slate-400 hover:text-white">
           <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
 
-      <div class="p-4 rounded-xl bg-purple-950/30 border border-purple-800/40 text-xs text-slate-300 leading-relaxed" id="modalPromptText">
-        Milan, I've noticed an acute sleep deficit (4.36 hours). Are you feeling elevated physical fatigue or mental stress today? What contributed to this?
+      <div id="modalPromptText" class="p-4 rounded-2xl bg-violet-950/35 border border-violet-500/25 text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+        Loading your latest check-in summary...
       </div>
 
       <div>
-        <label class="block text-xs font-semibold text-slate-400 mb-1.5">Your Response / Context:</label>
-        <textarea id="modalUserReply" rows="3" placeholder="e.g. Had late-night work deadline, drank 3 cups of coffee, feeling mental fatigue..." class="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition"></textarea>
+        <label class="block text-xs font-semibold text-slate-400 mb-1.5">How are you feeling or what happened today?</label>
+        <textarea id="modalUserReply" rows="3" placeholder="e.g., Stayed up late finishing work, had afternoon coffee, feeling tired..."
+          class="w-full bg-[#0c0d11] border border-white/10 rounded-2xl p-3.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-400 transition"></textarea>
       </div>
 
-      <div id="modalReliefResult" class="hidden p-3 rounded-xl bg-emerald-950/40 border border-emerald-800 text-xs text-emerald-200">
-        <!-- Relief Guidance Output -->
-      </div>
+      <div id="modalReliefResult" class="hidden p-4 rounded-2xl bg-emerald-950/35 border border-emerald-500/30 text-xs text-emerald-100 leading-relaxed max-h-56 overflow-y-auto custom-scrollbar"></div>
 
-      <div class="flex justify-end space-x-2 pt-2">
-        <button onclick="closeCheckinModal()" class="px-4 py-2 rounded-xl text-xs text-slate-400 hover:text-white bg-slate-900">Close</button>
-        <button onclick="submitCheckinReply()" id="btnSubmitCheckin" class="galaxy-ai-badge text-white font-semibold text-xs px-5 py-2 rounded-xl shadow transition">
-          Submit & Store in Memory
+      <div class="flex justify-end space-x-2 pt-1">
+        <button onclick="closeCheckinModal()" type="button" class="px-4 py-2 rounded-full text-xs text-slate-400 hover:text-white bg-[#1c1f26]">Close</button>
+        <button onclick="submitCheckinReply()" id="btnSubmitCheckin" type="button" class="galaxy-ai-pill text-white font-bold text-xs px-5 py-2 rounded-full shadow transition">
+          Get Tailored Plan &amp; Save
         </button>
       </div>
     </div>
   </div>
 
-  <!-- Scripts -->
   <script>
     lucide.createIcons();
+
     let currentCheckinData = null;
+    let historyCache = null;
+    let trendChartInstance = null;
+    let chartMode = 'autonomic';
+    let totalDaysSynced = 0;
+    let devMode = localStorage.getItem('sh_ai_dev_mode') === 'true';
+    let chatSessionId = localStorage.getItem('sh_ai_session_id') || (crypto.randomUUID ? crypto.randomUUID() : 'sess-' + Date.now());
+    localStorage.setItem('sh_ai_session_id', chatSessionId);
 
-    // Load initial dashboard data
-    async function loadDashboard() {
+    function applyDevModeUI() {
+      document.body.classList.toggle('dev-mode', devMode);
+      const stateBadge = document.getElementById('devModeState');
+      stateBadge.innerText = devMode ? 'ON' : 'OFF';
+      stateBadge.className = devMode
+        ? 'text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-500 text-white font-bold'
+        : 'text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400';
+      document.getElementById('headerSubtitle').innerText = devMode
+        ? 'Developer Mode: LangGraph + FastMCP + Hybrid RAG Observability'
+        : 'Your personal wellness & recovery companion';
+    }
+
+    function toggleDevMode() {
+      devMode = !devMode;
+      localStorage.setItem('sh_ai_dev_mode', String(devMode));
+      applyDevModeUI();
+    }
+
+    function setActiveTab(tab) {
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.className = `tab-btn text-xs px-4 py-1.5 rounded-full transition ${active ? 'nav-pill-active font-bold' : 'nav-pill-idle font-semibold'}`;
+      });
+      const sections = document.querySelectorAll('main > section[data-section]');
+      sections.forEach(sec => {
+        const name = sec.dataset.section;
+        if (tab === 'all') {
+          sec.classList.remove('hidden');
+        } else if (tab === 'workouts') {
+          sec.classList.toggle('hidden', name !== 'home' && name !== 'workouts');
+        } else {
+          sec.classList.toggle('hidden', name !== tab);
+        }
+      });
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.innerText = text == null ? '' : String(text);
+      return div.innerHTML;
+    }
+
+    function categoryBadgeClass(cat) {
+      const map = {
+        circadian: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
+        nutrition: 'bg-sky-500/15 text-sky-300 border-sky-500/25',
+        training: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25',
+        wind_down: 'bg-violet-500/15 text-violet-300 border-violet-500/25',
+        productivity: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25',
+      };
+      return map[cat] || 'bg-slate-800 text-slate-300 border-white/10';
+    }
+
+    function renderSchedule(schedule) {
+      const container = document.getElementById('scheduleTimeline');
+      if (!schedule || schedule.length === 0) {
+        container.innerHTML = '<div class="oneui-subcard p-4 text-xs text-slate-400">No schedule items returned yet. Click Refresh Plan.</div>';
+        return;
+      }
+      container.innerHTML = schedule.map(item => `
+        <div class="oneui-subcard p-3.5 flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4">
+          <span class="shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-full border ${categoryBadgeClass(item.category)}">
+            ${escapeHtml(item.time_window)}
+          </span>
+          <div class="flex-1 min-w-0">
+            <h4 class="text-xs font-bold text-white">${escapeHtml(item.activity_title)}</h4>
+            <p class="text-[11px] text-slate-400 mt-1 leading-relaxed">${escapeHtml(item.physiological_purpose)}</p>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderWorkouts(workouts) {
+      const container = document.getElementById('recentWorkoutsList');
+      const sessions = (workouts && workouts.recent_sessions) || [];
+      if (sessions.length === 0) {
+        container.innerHTML = '<div class="oneui-subcard p-3 text-xs text-slate-400">No recent workouts logged.</div>';
+        return;
+      }
+      container.innerHTML = sessions.map(w => `
+        <div class="oneui-subcard p-3 flex items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-bold text-white">${escapeHtml(w.exercise_name)}</div>
+            <div class="text-[11px] text-slate-400">${escapeHtml(w.start_time_ist.slice(0, 16))} IST</div>
+          </div>
+          <div class="text-right">
+            <div class="text-xs font-bold text-emerald-300">${w.duration_min} min &bull; ${w.calories} kcal</div>
+            <div class="text-[11px] text-slate-400">Avg HR ${w.mean_hr} bpm${w.vo2_max > 0 ? ' &bull; VO2 ' + w.vo2_max : ''}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function loadDashboard(refreshPlan = false) {
+      const refreshBtn = document.getElementById('refreshPlanBtn');
+      if (refreshPlan && refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.querySelector('span').innerText = 'Refreshing...';
+      }
       try {
-        const res = await fetch('/api/v1/dashboard');
+        const res = await fetch('/api/v1/dashboard' + (refreshPlan ? '?refresh=true' : ''));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        const off = data.official_samsung || {};
-        
-        // Update Stats
-        if (data.sleep) {
-          document.getElementById('statSleepHours').innerText = data.sleep.total_sleep_hours || '7.2';
-          document.getElementById('statSleepScore').innerText = 'Score ' + (data.sleep.sleep_score || 90);
-          document.getElementById('statDeepSleep').innerText = (data.sleep.deep_sleep_min || 129.0) + 'm';
-          document.getElementById('statRemSleep').innerText = (data.sleep.rem_sleep_min || 91.0) + 'm';
-        }
-        if (data.hrv) {
-          document.getElementById('statHrv').innerText = data.hrv.hrv_rmssd_ms || '150.0';
-          document.getElementById('statRestingHr').innerText = (data.hrv.resting_hr_bpm || 46) + ' bpm';
-        }
-        if (off.prev_day_steps || off.step_count) {
-          const steps = off.prev_day_steps || off.step_count;
-          const calories = off.prev_day_active_calories || off.active_calories;
-          document.getElementById('statStepBadge').innerText = steps.toLocaleString() + ' Steps';
-          document.getElementById('statCalories').innerText = calories;
-          document.getElementById('statSkinTemp').innerText = (off.skin_temp_delta_c >= 0 ? '+' : '') + off.skin_temp_delta_c + ' °C';
-          document.getElementById('statSpo2').innerText = (off.spo2_avg || 94) + '%';
-        }
-        if (data.readiness) {
-          const energyScore = off.energy_score || 87;
-          document.getElementById('statReadinessScore').innerText = energyScore;
-          document.getElementById('statEnergyScoreBadge').innerText = 'Galaxy AI: ' + energyScore;
-          document.getElementById('statEnergyBudget').innerText = '~' + (data.readiness.energy_budget_kcal || 620) + ' kcal';
-          document.getElementById('statCapacity').innerText = data.readiness.recovery_tier ? data.readiness.recovery_tier.split('(')[0].trim() : 'Optimal';
-        }
 
-        // Trigger Sentinel status check
-        checkSentinel();
-        loadMemories();
-        loadTrendChart();
+        totalDaysSynced = data.total_days || 0;
+        document.getElementById('deviceLabel').innerText = data.device || 'Galaxy Watch 7';
+        document.getElementById('latestDateLabel').innerText = data.date || '--';
+        document.getElementById('devTotalDaysBadge').innerText = `${totalDaysSynced} days synced (IST)`;
+
+        const off = data.official_samsung || {};
+        const sl = data.sleep || {};
+        const hrv = data.hrv || {};
+        const sc = data.stress_cardio || {};
+        const wk = data.workouts || {};
+        const goals = data.user_goals || {};
+        const rd = data.readiness || {};
+
+        // Hero Energy Ring
+        const energyScore = Number(off.energy_score || 0);
+        document.getElementById('statEnergyScore').innerText = energyScore || '--';
+        const circumference = 314.16;
+        const offset = circumference - (Math.min(100, Math.max(0, energyScore)) / 100) * circumference;
+        document.getElementById('energyRingArc').style.strokeDashoffset = String(offset);
+
+        const tierShort = rd.recovery_tier ? rd.recovery_tier.split('(')[0].trim() : 'Balanced';
+        document.getElementById('statReadinessTier').innerText = tierShort;
+        document.getElementById('statReadinessScore').innerText = `${rd.readiness_score ?? '--'} / 100`;
+        document.getElementById('statEnergyBudget').innerText = `~${rd.energy_budget_kcal ?? '--'} kcal`;
+        document.getElementById('energySummaryLine').innerText =
+          `Sleep ${sl.actual_sleep_hours ?? sl.total_sleep_hours ?? '--'}h, HRV ${hrv.hrv_rmssd_ms ?? '--'} ms, and daytime stress ${sc.stress_avg ?? '--'}/100 (${rd.ans_balance || 'Balanced'}).`;
+
+        // Daily Activity Card
+        const steps = off.step_count > 500 ? off.step_count : (off.prev_day_steps || off.step_count || 0);
+        const cals = off.step_count > 500 ? off.active_calories : (off.prev_day_active_calories || off.active_calories || 0);
+        const usingPrev = off.step_count <= 500 && off.prev_day_steps > 0;
+        document.getElementById('activityContextSub').innerText = usingPrev
+          ? `Showing previous full day (${off.prev_day_steps.toLocaleString()} steps; ${data.date} partial: ${off.step_count})`
+          : `Activity totals for ${data.date}`;
+        document.getElementById('statSteps').innerText = Number(steps).toLocaleString();
+        document.getElementById('stepsBar').style.width = `${Math.min(100, Math.round((steps / 10000) * 100))}%`;
+        document.getElementById('statPrevSteps').innerText = `Prev day: ${Number(off.prev_day_steps || 0).toLocaleString()} steps`;
+
+        document.getElementById('statCalories').innerText = cals;
+        const calGoalNum = parseInt(goals.exercise_calorie_goal || '500', 10) || 500;
+        document.getElementById('calBar').style.width = `${Math.min(100, Math.round((cals / calGoalNum) * 100))}%`;
+        document.getElementById('statCalGoal').innerText = `Goal: ${goals.exercise_calorie_goal || '500 kcal'}`;
+
+        document.getElementById('vo2Badge').innerText = `VO2 Max: ${wk.latest_vo2_max ?? '--'}`;
+        document.getElementById('statWorkoutCount').innerText = wk.total_workouts_14d ?? 0;
+        document.getElementById('statWorkoutMins').innerText = `${wk.total_minutes_14d ?? 0} min • ${wk.total_calories_14d ?? 0} kcal`;
+        document.getElementById('statTrainingGoal').innerText = `Prev day burn: ${off.prev_day_active_calories ?? 0} kcal`;
+
+        // Sleep Card
+        document.getElementById('statSleepScore').innerText = `Score ${sl.sleep_score ?? '--'}`;
+        document.getElementById('statSleepHours').innerText = sl.actual_sleep_hours ?? sl.total_sleep_hours ?? '--';
+        const bed = sl.bedtime_ist ? sl.bedtime_ist.slice(11, 16) : '--';
+        const wake = sl.waketime_ist ? sl.waketime_ist.slice(11, 16) : '--';
+        document.getElementById('sleepWindowIst').innerText = `${bed} → ${wake} IST`;
+        document.getElementById('sleepGoalBadge').innerHTML = `Goal: <strong class="text-violet-300">${escapeHtml(goals.sleep_goal || '22:30 - 06:00')}</strong>`;
+
+        const deep = Number(sl.deep_sleep_min || 0);
+        const rem = Number(sl.rem_sleep_min || 0);
+        const light = Number(sl.light_sleep_min || 0);
+        const awake = Number(sl.awake_sleep_min || 0);
+        const totStages = Math.max(1, deep + rem + light + awake);
+        document.getElementById('barDeep').style.width = `${(deep / totStages) * 100}%`;
+        document.getElementById('barRem').style.width = `${(rem / totStages) * 100}%`;
+        document.getElementById('barLight').style.width = `${(light / totStages) * 100}%`;
+        document.getElementById('barAwake').style.width = `${(awake / totStages) * 100}%`;
+        document.getElementById('statDeepSleep').innerText = `${deep}m`;
+        document.getElementById('statRemSleep').innerText = `${rem}m`;
+        document.getElementById('statLightSleep').innerText = `${light}m`;
+        document.getElementById('statAwakeSleep').innerText = `${awake}m`;
+        document.getElementById('statSleepEff').innerText = `${sl.efficiency ?? '--'}%`;
+        document.getElementById('statSleepLatency').innerText = `${sl.sleep_latency_min ?? '--'} min`;
+        document.getElementById('statSleepRecovery').innerText = `${sl.physical_recovery ?? '--'} / ${sl.mental_recovery ?? '--'}`;
+
+        // Vitals & Stress Card
+        document.getElementById('statAnsBalance').innerText = rd.ans_balance || 'Balanced';
+        document.getElementById('statHrv').innerText = hrv.hrv_rmssd_ms ?? '--';
+        document.getElementById('statHrvSdnn').innerText = `SDNN: ${hrv.hrv_sdnn_ms ?? '--'} ms`;
+        document.getElementById('statRestingHr').innerText = hrv.resting_hr_bpm ?? '--';
+        document.getElementById('statDayHr').innerText = `Day avg: ${sc.hr_avg_bpm ?? '--'} bpm`;
+        document.getElementById('statStressAvg').innerText = sc.stress_avg ?? '--';
+        document.getElementById('statStressAlerts').innerText = `Alerts: ${sc.alerted_stress_count ?? 0} (7d: ${sc.period_alerted_stress ?? 0})`;
+        document.getElementById('statRespRate').innerText = sc.resp_rate_avg ?? '--';
+        const tempVal = Number(off.skin_temp_delta_c || 0);
+        document.getElementById('statSkinTemp').innerText = `${tempVal >= 0 ? '+' : ''}${tempVal} °C`;
+        document.getElementById('statSpo2').innerText = `${off.spo2_avg ?? '--'}%`;
+
+        // Workouts & Dynamic Schedule
+        renderWorkouts(wk);
+        renderSchedule(data.schedule);
+
+        if (!refreshPlan) {
+          checkSentinel();
+          loadMemories();
+          loadTrendChart();
+        }
       } catch (e) {
-        console.error('Error loading dashboard:', e);
+        console.error('Dashboard error:', e);
+        document.getElementById('scheduleTimeline').innerHTML =
+          `<div class="oneui-subcard p-4 text-xs text-rose-300">Unable to load dashboard data (${escapeHtml(e.message)}).</div>`;
+      } finally {
+        if (refreshPlan && refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.querySelector('span').innerText = 'Refresh Plan';
+        }
       }
     }
 
@@ -468,12 +790,12 @@
         currentCheckinData = data;
         if (data.triggered) {
           document.getElementById('sentinelBanner').classList.remove('hidden');
-          document.getElementById('sentinelDate').innerText = data.date || 'Today';
+          document.getElementById('sentinelDate').innerText = data.date || 'Latest';
           document.getElementById('sentinelSnippet').innerText = data.trigger_reason;
-          document.getElementById('modalPromptText').innerText = data.proactive_message.replace(/\*\*/g, '');
+          document.getElementById('modalPromptText').innerText = (data.proactive_message || '').replace(/\*\*/g, '');
         }
       } catch (e) {
-        console.error(e);
+        console.error('Sentinel check error:', e);
       }
     }
 
@@ -483,70 +805,75 @@
         const memories = await res.json();
         const container = document.getElementById('memoryContainer');
         if (!memories || memories.length === 0) {
-          container.innerHTML = '<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400 italic">No previous check-in context recorded yet. Respond to the AI sentinel to build memory!</div>';
+          container.innerHTML = '<div class="oneui-subcard p-3 text-xs text-slate-400">No check-in notes saved yet. Use Log Daily Check-in to record today\'s context.</div>';
           return;
         }
         container.innerHTML = memories.map(m => `
-          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs space-y-1">
-            <div class="flex items-center justify-between text-[11px] text-purple-400 font-semibold">
-              <span>${m.date} Check-in</span>
-              <span class="text-slate-500">${m.timestamp.slice(11, 16)}</span>
+          <div class="oneui-subcard p-3 text-xs space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-violet-300 font-semibold">
+              <span>${escapeHtml(m.date)}</span>
+              <span class="text-slate-500">${escapeHtml((m.timestamp || '').slice(11, 16))}</span>
             </div>
-            <p class="text-slate-200"><strong>User Note:</strong> "${m.user_response}"</p>
-            <p class="text-slate-400 text-[11px] truncate"><strong>Plan:</strong> ${m.context_summary}</p>
+            <p class="text-slate-200">"${escapeHtml(m.user_response)}"</p>
+            <p class="text-slate-400 text-[11px] line-clamp-2">${escapeHtml(m.context_summary)}</p>
           </div>
         `).join('');
       } catch (e) {
-        console.error(e);
+        console.error('Memory load error:', e);
       }
     }
 
     async function loadTrendChart() {
       try {
-        const res = await fetch('/api/v1/history');
-        const history = await res.json();
-        const ctx = document.getElementById('trendChart').getContext('2d');
-        
-        new Chart(ctx, {
-          type: 'line',
-          data: {
-            labels: history.labels,
-            datasets: [
-              {
-                label: 'HRV RMSSD (ms)',
-                data: history.hrv,
-                borderColor: '#10b981',
-                backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                tension: 0.35,
-                fill: true,
-                yAxisID: 'y'
-              },
-              {
-                label: 'Resting Heart Rate (bpm)',
-                data: history.rhr,
-                borderColor: '#6366f1',
-                backgroundColor: 'transparent',
-                borderDash: [4, 4],
-                tension: 0.35,
-                yAxisID: 'y1'
-              }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: { mode: 'index', intersect: false },
-            plugins: { legend: { display: false } },
-            scales: {
-              x: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#64748b', font: { size: 10 } } },
-              y: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#10b981', font: { size: 10 } } },
-              y1: { position: 'right', grid: { display: false }, ticks: { color: '#6366f1', font: { size: 10 } } }
-            }
-          }
-        });
+        const res = await fetch('/api/v1/history?days=14');
+        historyCache = await res.json();
+        renderTrendChart();
       } catch (e) {
-        console.error(e);
+        console.error('History chart error:', e);
       }
+    }
+
+    function switchChartMode(mode) {
+      chartMode = mode;
+      document.getElementById('btnChartAutonomic').className = mode === 'autonomic'
+        ? 'text-[11px] font-bold px-3 py-1 rounded-full bg-white text-black transition'
+        : 'text-[11px] font-semibold px-3 py-1 rounded-full text-slate-400 hover:text-white transition';
+      document.getElementById('btnChartStress').className = mode === 'stress'
+        ? 'text-[11px] font-bold px-3 py-1 rounded-full bg-white text-black transition'
+        : 'text-[11px] font-semibold px-3 py-1 rounded-full text-slate-400 hover:text-white transition';
+      renderTrendChart();
+    }
+
+    function renderTrendChart() {
+      if (!historyCache) return;
+      const ctx = document.getElementById('trendChart').getContext('2d');
+      if (trendChartInstance) trendChartInstance.destroy();
+
+      const datasets = chartMode === 'autonomic'
+        ? [
+            { label: 'HRV RMSSD (ms)', data: historyCache.hrv, borderColor: '#00c896', backgroundColor: 'rgba(0,200,150,0.12)', tension: 0.35, fill: true, yAxisID: 'y' },
+            { label: 'Resting HR (bpm)', data: historyCache.rhr, borderColor: '#ff4b5c', backgroundColor: 'transparent', borderDash: [4, 4], tension: 0.35, yAxisID: 'y1' }
+          ]
+        : [
+            { label: 'Daytime Stress', data: historyCache.stress, borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.12)', tension: 0.35, fill: true, yAxisID: 'y' },
+            { label: 'Energy Score', data: historyCache.energy_score, borderColor: '#3b82f6', backgroundColor: 'transparent', tension: 0.35, yAxisID: 'y1' }
+          ];
+
+      trendChartInstance = new Chart(ctx, {
+        type: 'line',
+        data: { labels: historyCache.labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 10, font: { size: 11 } } } },
+          scales: {
+            x: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#64748b', font: { size: 10 } } },
+            y: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+            y1: { position: 'right', grid: { display: false }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+          }
+        }
+      });
     }
 
     function openCheckinModal() {
@@ -560,7 +887,8 @@
       const userReply = document.getElementById('modalUserReply').value.trim();
       if (!userReply) return;
       const btn = document.getElementById('btnSubmitCheckin');
-      btn.innerText = 'Evaluating & Storing...';
+      const prevText = btn.innerText;
+      btn.innerText = 'Personalizing Plan...';
       btn.disabled = true;
 
       try {
@@ -569,70 +897,136 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             user_reply: userReply,
-            trigger_reason: currentCheckinData ? currentCheckinData.trigger_reason : 'Routine check-in',
-            date: currentCheckinData ? currentCheckinData.date : '2026-11-22'
+            trigger_reason: currentCheckinData ? currentCheckinData.trigger_reason : 'Daily check-in',
+            date: currentCheckinData ? currentCheckinData.date : null
           })
         });
         const result = await res.json();
-        
-        const resultBox = document.getElementById('modalReliefResult');
-        resultBox.classList.remove('hidden');
-        resultBox.innerHTML = `<strong>Physician Guidance:</strong><br>${result.guidance.replace(/\n/g, '<br>')}`;
-        btn.innerText = 'Saved to Memory!';
-        
+        const box = document.getElementById('modalReliefResult');
+        box.classList.remove('hidden');
+        box.innerHTML = `<div class="font-bold text-emerald-300 mb-1">Your Personalized Plan</div><div class="whitespace-pre-wrap">${escapeHtml(result.guidance || '')}</div>`;
+        btn.innerText = 'Saved!';
+        document.getElementById('modalUserReply').value = '';
         loadMemories();
       } catch (e) {
-        alert('Error recording check-in reply');
-        btn.innerText = 'Submit & Store in Memory';
+        alert('Error saving check-in reply: ' + e.message);
+        btn.innerText = prevText;
+      } finally {
         btn.disabled = false;
       }
     }
 
-    function setQueryPrompt(p) {
-      document.getElementById('chatInput').value = p;
+    function sendSuggestedPrompt(text) {
+      document.getElementById('chatInput').value = text;
+      document.getElementById('chatForm').dispatchEvent(new Event('submit', { cancelable: true }));
+    }
+
+    function resetChatSession() {
+      chatSessionId = crypto.randomUUID ? crypto.randomUUID() : 'sess-' + Date.now();
+      localStorage.setItem('sh_ai_session_id', chatSessionId);
+      document.getElementById('chatMessages').innerHTML = `
+        <div class="oneui-subcard p-4 text-xs text-slate-300 leading-relaxed">
+          Started a fresh conversation. Ask me anything about your sleep, workouts, caffeine timing, or stress recovery.
+        </div>`;
+    }
+
+    function appendUserBubble(text) {
+      const box = document.getElementById('chatMessages');
+      const el = document.createElement('div');
+      el.className = 'flex justify-end';
+      el.innerHTML = `<div class="max-w-[85%] bg-emerald-600/25 border border-emerald-400/30 text-white text-xs sm:text-sm px-4 py-2.5 rounded-2xl rounded-br-sm">${escapeHtml(text)}</div>`;
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function appendLoadingBubble() {
+      const box = document.getElementById('chatMessages');
+      const el = document.createElement('div');
+      el.className = 'oneui-subcard p-4 text-xs text-slate-400 flex items-center space-x-2';
+      const label = devMode
+        ? `Routing via LangGraph & querying ${totalDaysSynced || '--'} days of IST telemetry...`
+        : 'Reviewing your watch data and recovery guides...';
+      el.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span><span>${escapeHtml(label)}</span>`;
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+      return el;
+    }
+
+    function appendAssistantBubble(data) {
+      const box = document.getElementById('chatMessages');
+      const final = data.final_response || {};
+      const toolCalls = (data.tool_calls || []).map(tc =>
+        `<div class="text-slate-300">&bull; <span class="text-emerald-300">${escapeHtml(tc.name)}</span>(${escapeHtml(JSON.stringify(tc.args || {}))})</div>`
+      ).join('') || '<div class="text-slate-500">None</div>';
+
+      const el = document.createElement('div');
+      el.className = 'oneui-subcard p-4 space-y-2.5';
+      el.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-emerald-300 flex items-center">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5 mr-1.5"></i> Samsung Health AI+
+          </span>
+          <span class="dev-only text-[11px] font-mono text-indigo-300">
+            ${escapeHtml(data.intent)} &bull; ${escapeHtml(data.model_name || data.model_tier)} &bull; ${data.latency_ms} ms
+          </span>
+        </div>
+        <div class="text-xs sm:text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">${escapeHtml(final.answer || 'No response generated.')}</div>
+        <div class="text-[11px] text-slate-500">${escapeHtml(final.clinical_disclaimer || '')}</div>
+        <details class="dev-only pt-2 border-t border-white/10 text-[11px] text-slate-400 cursor-pointer">
+          <summary class="font-semibold text-indigo-300 hover:text-white">Agent Execution Trace (Route, Tokens, MCP Tools, Citations)</summary>
+          <div class="mt-2 p-3 rounded-xl bg-[#090a0e] font-mono space-y-1.5 text-[11px]">
+            <div>Route: <span class="text-indigo-300">${escapeHtml(data.intent)}</span> (${escapeHtml(data.route_rationale || '')})</div>
+            <div>Model: <span class="text-emerald-300">${escapeHtml(data.model_name)}</span> (${escapeHtml(data.model_tier)}) | Latency: ${data.latency_ms} ms</div>
+            <div>Tokens: input=${data.input_tokens ?? 0}, output=${data.output_tokens ?? 0} | Safety Refusal: ${Boolean(final.is_refusal)}</div>
+            <div>PII Redacted: ${escapeHtml(JSON.stringify(data.pii_redactions || {}))}</div>
+            <div>MCP Tool Calls:</div>
+            <div class="pl-2">${toolCalls}</div>
+            <div>Citations: ${escapeHtml((final.citations || []).join(', ') || 'None')}</div>
+          </div>
+        </details>`;
+      box.appendChild(el);
+      lucide.createIcons();
+      box.scrollTop = box.scrollHeight;
     }
 
     async function handleChatSubmit(e) {
       e.preventDefault();
       const input = document.getElementById('chatInput');
+      const btn = document.getElementById('chatSubmitBtn');
       const query = input.value.trim();
       if (!query) return;
 
-      const area = document.getElementById('chatResponseArea');
-      area.classList.remove('hidden');
-      document.getElementById('chatAnswerText').innerText = 'Analyzing 629 days of telemetry via Multi-Agent Graph...';
+      input.value = '';
+      btn.disabled = true;
+      appendUserBubble(query);
+      const loader = appendLoadingBubble();
 
       try {
         const res = await fetch('/api/v1/query', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: query })
+          body: JSON.stringify({ query, session_id: chatSessionId })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        const final = data.final_response || {};
-
-        document.getElementById('responseModelTier').innerText = data.model_tier || 'FAST_MODEL';
-        document.getElementById('responseLatency').innerText = `${data.latency_ms || 2.1} ms`;
-        document.getElementById('chatAnswerText').innerText = final.answer || 'No response';
-
-        // Trace details
-        const traceDiv = document.getElementById('chatTraceDetails');
-        traceDiv.innerHTML = `
-          <div>Intent: <span class="text-indigo-400">${data.intent}</span> | Model Tier: <span class="text-indigo-400">${data.model_tier}</span></div>
-          <div>PII Redacted: ${JSON.stringify(data.pii_redactions || {})}</div>
-          <div>Tool Calls: ${(data.tool_calls || []).join(', ') || 'None (Safety Refusal)'}</div>
-          <div>Citations: ${(final.citations || []).join(', ')}</div>
-        `;
+        if (data.session_id) {
+          chatSessionId = data.session_id;
+          localStorage.setItem('sh_ai_session_id', chatSessionId);
+        }
+        loader.remove();
+        appendAssistantBubble(data);
       } catch (err) {
-        document.getElementById('chatAnswerText').innerText = 'Error processing agent query.';
+        loader.remove();
+        appendAssistantBubble({
+          final_response: { answer: `Error contacting AI Coach: ${err.message}`, clinical_disclaimer: '' }
+        });
+      } finally {
+        btn.disabled = false;
       }
     }
 
-    function triggerProactiveCheckinNow() {
-      openCheckinModal();
-    }
-
-    window.onload = loadDashboard;
+    applyDevModeUI();
+    window.onload = () => loadDashboard(false);
   </script>
 </body>
 </html>

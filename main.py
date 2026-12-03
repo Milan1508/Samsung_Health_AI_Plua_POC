@@ -12,6 +12,7 @@ Provides:
 
 import sys
 import json
+import uuid
 import argparse
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -24,7 +25,13 @@ if str(PROJECT_ROOT) not in sys.path:
 from agent.graph import BiometricAgentGraph
 from agent.multi_agent_graph import MultiAgentHealthCoach
 from agent.proactive_sentinel import ProactiveSentinelAgent
-from mcp_server.server import detect_biometric_anomalies, get_ro_connection
+from mcp_server.server import (
+    detect_biometric_anomalies,
+    get_granular_sleep_and_goals,
+    get_ro_connection,
+    get_stress_and_cardio_trends,
+    get_workout_history,
+)
 
 # Optional FastAPI integration
 try:
@@ -35,15 +42,16 @@ try:
     app = FastAPI(
         title="Samsung-Health-AI-Plus API",
         description="Agentic Multi-Agent Biometric Decision-Support Engine for Galaxy Watch 7 Telemetry",
-        version="2.1.0"
+        version="2.2.0"
     )
 
     class QueryRequest(BaseModel):
         query: str
+        session_id: Optional[str] = None
 
     class CoachRequest(BaseModel):
         prompt: str = Field(default="Daily morning recovery and lifestyle briefing")
-        bedtime_target: str = Field(default="22:00")
+        bedtime_target: str = Field(default="22:30")
         wake_target: str = Field(default="06:00")
         workout_preference: str = Field(default="Strength & Resistance Training")
         caffeine_habit: bool = Field(default=True)
@@ -51,119 +59,174 @@ try:
 
     class SentinelReplyRequest(BaseModel):
         user_reply: str
-        trigger_reason: str = Field(default="Acute sleep deficit / autonomic strain")
-        date: str = Field(default="2026-11-22")
+        trigger_reason: str = Field(default="Recovery strain check-in")
+        date: Optional[str] = None
 
     agent = BiometricAgentGraph()
     coach = MultiAgentHealthCoach()
     sentinel = ProactiveSentinelAgent()
 
+    # In-memory multi-turn chat sliding window (last 6 turns per session_id)
+    CHAT_SESSIONS: Dict[str, List[Dict[str, str]]] = {}
+    DASHBOARD_COACH_CACHE: Dict[str, Dict[str, Any]] = {}
+
     # Serve the Samsung Health AI+ Dashboard Web UI
     @app.get("/", response_class=HTMLResponse)
     def render_dashboard_ui():
         template_path = PROJECT_ROOT / "templates" / "index.html"
-        if template_path.exists():
-            return HTMLResponse(content=template_path.read_text(encoding="utf-8"))
-        return HTMLResponse(content="<h1>Samsung Health AI+ Web UI not found</h1>")
+        if not template_path.exists():
+            raise HTTPException(status_code=404, detail="templates/index.html not found")
+        return HTMLResponse(content=template_path.read_text(encoding="utf-8"))
 
     @app.get("/health")
     def health():
         return {"status": "healthy"}
 
     @app.get("/api/v1/dashboard")
-    def get_dashboard_summary():
-        """Returns today's metrics, official Galaxy AI scores, readiness score, and chronobiological schedule."""
+    def get_dashboard_summary(refresh: bool = False):
+        """Returns real IST biometrics, Samsung Health goals, workouts, stress, and AI coach plan."""
         conn = get_ro_connection()
-        latest = None
-        prev = None
         try:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT * FROM daily_biometrics ORDER BY date DESC LIMIT 2;
-            """)
-            rows = [dict(r) for r in cursor.fetchall()]
-            if rows:
-                latest = rows[0]
-            if len(rows) > 1:
-                prev = rows[1]
+            total_days = int(cursor.execute("SELECT COUNT(*) FROM daily_biometrics;").fetchone()[0])
+            rows = [dict(r) for r in cursor.execute(
+                "SELECT * FROM daily_biometrics ORDER BY date DESC LIMIT 2;"
+            ).fetchall()]
         finally:
             conn.close()
 
-        coach_res = coach.run(prompt="Dashboard overview")
-        
-        sleep_hours = round(latest["total_sleep_min"] / 60.0, 2) if latest else 7.20
-        deep_min = round(latest["deep_sleep_min"], 1) if latest else 129.0
-        rem_min = round(latest["rem_sleep_min"], 1) if latest else 91.0
-        sleep_score = int(latest["sleep_score"]) if latest else 90
-        energy_score = int(latest["energy_score"]) if latest else 87
-        resting_hr = round(latest["resting_hr_bpm"], 1) if latest else 46.0
-        hrv_ms = round(latest["hrv_rmssd_ms"], 1) if latest else 150.0
-        skin_temp = round(latest["skin_temp_delta_c"], 2) if latest else 0.20
-        spo2 = round(latest["spo2_avg"], 1) if latest else 94.0
-        
-        step_count = int(latest["step_count"]) if latest else 193
-        active_calories = round(latest["active_calories"], 1) if latest else 8.2
-        prev_step_count = int(prev["step_count"]) if prev else 7922
-        prev_active_calories = round(prev["active_calories"], 1) if prev else 323.6
+        if not rows:
+            raise HTTPException(status_code=404, detail="No biometric telemetry found in data/telemetry.db")
+
+        latest = rows[0]
+        prev = rows[1] if len(rows) > 1 else latest
+        latest_date = latest["date"]
+
+        if refresh or latest_date not in DASHBOARD_COACH_CACHE:
+            DASHBOARD_COACH_CACHE[latest_date] = coach.run(
+                prompt="Generate my personalized daily recovery insight and IST schedule."
+            )
+        coach_res = DASHBOARD_COACH_CACHE[latest_date]
+
+        workouts_res = get_workout_history(days=14)
+        stress_res = get_stress_and_cardio_trends(days=7)
+        sleep_goals_res = get_granular_sleep_and_goals(days=7)
+
+        latest_sleep = sleep_goals_res.sleep_records[-1].model_dump() if sleep_goals_res.sleep_records else {}
+        latest_stress = stress_res.records[-1].model_dump() if stress_res.records else {}
+        goals_map = {g.goal_type: g.target_value for g in sleep_goals_res.user_goals}
+
+        sleep_hours = round(float(latest["total_sleep_min"]) / 60.0, 2)
+        actual_sleep_hours = round(float(latest_sleep.get("actual_sleep_min", latest["total_sleep_min"])) / 60.0, 2)
+        deep_min = round(float(latest["deep_sleep_min"]), 1)
+        rem_min = round(float(latest["rem_sleep_min"]), 1)
+        light_min = round(float(latest.get("light_sleep_min", 0.0)), 1)
+        awake_min = round(float(latest.get("awake_sleep_min", 0.0)), 1)
+        sleep_score = int(round(float(latest["sleep_score"])))
+        energy_score = int(round(float(latest["energy_score"])))
+        resting_hr = round(float(latest["resting_hr_bpm"]), 1)
+        hrv_ms = round(float(latest["hrv_rmssd_ms"]), 1)
+        skin_temp = round(float(latest["skin_temp_delta_c"]), 2)
+        spo2 = round(float(latest["spo2_avg"]), 1)
+        step_count = int(round(float(latest["step_count"])))
+        active_calories = round(float(latest["active_calories"]), 1)
+        prev_step_count = int(round(float(prev["step_count"])))
+        prev_active_calories = round(float(prev["active_calories"]), 1)
+
+        prescription = coach_res.get("structured_prescription") or {}
 
         return {
-            "user_id": "milansood15",
-            "device": "Galaxy Watch 7",
-            "date": latest["date"] if latest else "2026-11-22",
+            "user_id": latest.get("user_id", "milansood15"),
+            "device": latest.get("device_serial", "Galaxy Watch 7"),
+            "date": latest_date,
+            "total_days": total_days,
             "official_samsung": {
                 "energy_score": energy_score,
                 "sleep_score": sleep_score,
                 "sleeping_resting_hr": resting_hr,
                 "sleeping_hrv": hrv_ms,
                 "sleep_hours": sleep_hours,
+                "actual_sleep_hours": actual_sleep_hours,
                 "deep_sleep_min": deep_min,
                 "rem_sleep_min": rem_min,
+                "light_sleep_min": light_min,
+                "awake_sleep_min": awake_min,
                 "step_count": step_count,
                 "active_calories": active_calories,
                 "prev_day_steps": prev_step_count,
                 "prev_day_active_calories": prev_active_calories,
                 "skin_temp_delta_c": skin_temp,
-                "spo2_avg": spo2
+                "spo2_avg": spo2,
             },
             "sleep": {
                 "total_sleep_hours": sleep_hours,
+                "actual_sleep_hours": actual_sleep_hours,
                 "deep_sleep_min": deep_min,
                 "rem_sleep_min": rem_min,
-                "sleep_score": sleep_score
+                "light_sleep_min": light_min,
+                "awake_sleep_min": awake_min,
+                "sleep_score": sleep_score,
+                "bedtime_ist": latest_sleep.get("bedtime_ist", ""),
+                "waketime_ist": latest_sleep.get("waketime_ist", ""),
+                "efficiency": latest_sleep.get("efficiency", 0.0),
+                "sleep_latency_min": latest_sleep.get("sleep_latency_min", 0.0),
+                "physical_recovery": latest_sleep.get("physical_recovery", 0.0),
+                "mental_recovery": latest_sleep.get("mental_recovery", 0.0),
             },
             "hrv": {
                 "hrv_rmssd_ms": hrv_ms,
-                "resting_hr_bpm": resting_hr
+                "resting_hr_bpm": resting_hr,
+                "hrv_sdnn_ms": round(float(latest.get("hrv_sdnn_ms", 0.0)), 1),
             },
+            "stress_cardio": {
+                "stress_avg": round(float(latest_stress.get("stress_avg", latest.get("stress_avg", 0.0))), 1),
+                "stress_max": round(float(latest_stress.get("stress_max", 0.0)), 1),
+                "alerted_stress_count": int(latest_stress.get("alerted_stress_count", 0)),
+                "resp_rate_avg": round(float(latest_stress.get("resp_rate_avg", latest.get("respiratory_rate_avg", 0.0))), 1),
+                "hr_avg_bpm": round(float(latest_stress.get("hr_avg_bpm", latest.get("hr_day_avg_bpm", 0.0))), 1),
+                "period_avg_stress": stress_res.avg_stress,
+                "period_alerted_stress": stress_res.total_alerted_stress,
+            },
+            "workouts": {
+                "total_workouts_14d": workouts_res.total_workouts,
+                "total_minutes_14d": workouts_res.total_workout_min,
+                "total_calories_14d": workouts_res.total_workout_kcal,
+                "latest_vo2_max": workouts_res.latest_vo2_max,
+                "recent_sessions": [s.model_dump() for s in workouts_res.sessions[:5]],
+            },
+            "user_goals": goals_map,
             "readiness": coach_res.get("readiness"),
-            "schedule": coach_res.get("chrono_schedule")
+            "ai_insight": {
+                "briefing": coach_res.get("synthesized_briefing", ""),
+                "model_name": prescription.get("model_name"),
+                "latency_ms": coach_res.get("total_latency_ms"),
+                "grounding": prescription.get("grounding"),
+            },
+            "schedule": coach_res.get("chrono_schedule") or [],
         }
 
     @app.get("/api/v1/history")
     def get_history_trends(days: int = 14):
-        """Returns chronological daily history for charting (HRV, RHR, Deep Sleep)."""
+        """Returns chronological daily history for charting (HRV, RHR, Sleep, Stress, Energy)."""
         conn = get_ro_connection()
         try:
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT date, hrv_rmssd_ms, resting_hr_bpm, total_sleep_min, deep_sleep_min
+                SELECT date, hrv_rmssd_ms, resting_hr_bpm, total_sleep_min,
+                       deep_sleep_min, stress_avg, energy_score
                 FROM daily_biometrics
                 ORDER BY date DESC
                 LIMIT ?;
             """, (days,))
-            rows = cursor.fetchall()
-            rows = list(reversed(rows))
-            
-            labels = [r["date"][5:] for r in rows]  # MM-DD
-            hrv_vals = [r["hrv_rmssd_ms"] for r in rows]
-            rhr_vals = [r["resting_hr_bpm"] for r in rows]
-            sleep_hours = [round(r["total_sleep_min"] / 60.0, 1) for r in rows]
-            
+            rows = list(reversed(cursor.fetchall()))
+
             return {
-                "labels": labels,
-                "hrv": hrv_vals,
-                "rhr": rhr_vals,
-                "sleep_hours": sleep_hours
+                "labels": [r["date"][5:] for r in rows],
+                "hrv": [r["hrv_rmssd_ms"] for r in rows],
+                "rhr": [r["resting_hr_bpm"] for r in rows],
+                "sleep_hours": [round(r["total_sleep_min"] / 60.0, 1) for r in rows],
+                "stress": [round(float(r["stress_avg"] or 0.0), 1) for r in rows],
+                "energy_score": [round(float(r["energy_score"] or 0.0), 1) for r in rows],
             }
         finally:
             conn.close()
@@ -178,10 +241,16 @@ try:
         """Processes user response to check-in, retrieves relief plan via RAG, and saves to memory."""
         if not req.user_reply.strip():
             raise HTTPException(status_code=400, detail="User reply cannot be empty")
+        target_date = req.date
+        if not target_date:
+            latest = sentinel.get_latest_telemetry()
+            if not latest:
+                raise HTTPException(status_code=404, detail="No telemetry date available for check-in.")
+            target_date = latest["date"]
         return sentinel.process_user_response(
             user_reply=req.user_reply,
             trigger_reason=req.trigger_reason,
-            date=req.date
+            date=target_date,
         )
 
     @app.get("/api/v1/sentinel/memory")
@@ -193,7 +262,33 @@ try:
     def process_query(req: QueryRequest):
         if not req.query.strip():
             raise HTTPException(status_code=400, detail="Query cannot be empty")
-        return agent.run(req.query)
+        session_id = (req.session_id or "").strip() or str(uuid.uuid4())
+        history = CHAT_SESSIONS.get(session_id, [])
+
+        if history:
+            recent_turns = "\n".join(
+                f"{t['role'].capitalize()}: {t['content']}" for t in history[-12:]
+            )
+            prompt_with_history = (
+                f"Recent conversation context:\n{recent_turns}\n\n"
+                f"Current user question:\n{req.query}"
+            )
+        else:
+            prompt_with_history = req.query
+
+        result = agent.run(prompt_with_history)
+        final_resp = result.get("final_response") or {}
+        answer_text = final_resp.get("answer", "")
+
+        updated = list(history) + [
+            {"role": "user", "content": req.query},
+            {"role": "assistant", "content": answer_text},
+        ]
+        CHAT_SESSIONS[session_id] = updated[-12:]  # Sliding window of last 6 user+assistant turns
+
+        result["session_id"] = session_id
+        result["history_turns"] = len(CHAT_SESSIONS[session_id]) // 2
+        return result
 
     @app.post("/api/v1/coach")
     def run_multi_agent_coach(req: CoachRequest):
@@ -208,8 +303,8 @@ try:
         return res
 
     @app.get("/api/v1/anomalies")
-    def get_anomalies(z_threshold: float = 1.5):
-        anomalies = detect_biometric_anomalies(z_threshold=z_threshold)
+    def get_anomalies(z_threshold: float = 1.5, lookback_days: int = 30):
+        anomalies = detect_biometric_anomalies(z_threshold=z_threshold, lookback_days=lookback_days)
         return anomalies.model_dump()
 
 except ImportError:
