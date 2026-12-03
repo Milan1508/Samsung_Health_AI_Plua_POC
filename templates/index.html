@@ -513,9 +513,10 @@
       </div>
 
       <!-- Chat Input -->
-      <form id="chatForm" onsubmit="handleChatSubmit(event)" class="flex gap-2.5">
-        <input type="text" id="chatInput" placeholder="Ask a question or follow-up..."
-          class="flex-1 bg-[#0c0d11] border border-white/10 rounded-full px-5 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 transition"/>
+      <form id="chatForm" onsubmit="handleChatSubmit(event)" class="flex items-end gap-2.5">
+        <textarea id="chatInput" rows="1" placeholder="Ask a question or follow-up... (Shift+Enter for new line)"
+          onkeydown="handleChatKeydown(event)" oninput="autoResizeChatInput(this)"
+          class="flex-1 bg-[#0c0d11] border border-white/10 rounded-3xl px-5 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 transition resize-none max-h-32 overflow-y-auto leading-snug"></textarea>
         <button id="chatSubmitBtn" type="submit"
           class="galaxy-ai-pill hover:opacity-90 text-white font-bold px-6 py-3 rounded-full shadow-lg flex items-center space-x-2 transition shrink-0 text-sm">
           <span>Ask</span>
@@ -1073,6 +1074,23 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    function autoResizeChatInput(el) {
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 128) + 'px';
+    }
+
+    function handleChatKeydown(e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const form = document.getElementById('chatForm');
+        if (form.requestSubmit) {
+          form.requestSubmit();
+        } else {
+          form.dispatchEvent(new Event('submit', { cancelable: true }));
+        }
+      }
+    }
+
     async function handleChatSubmit(e) {
       e.preventDefault();
       const input = document.getElementById('chatInput');
@@ -1081,6 +1099,7 @@
       if (!query) return;
 
       input.value = '';
+      autoResizeChatInput(input);
       btn.disabled = true;
       appendUserBubble(query);
       const loader = appendLoadingBubble();
