@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import faiss
 import numpy as np
 from pydantic import BaseModel, Field
+from pypdf import PdfReader
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
@@ -35,8 +36,8 @@ class DocumentChunk(BaseModel):
 
 
 class RetrievedChunk(BaseModel):
-    source_file: str = Field(description="Markdown source filename")
-    section_header: str = Field(description="Section header inside the document")
+    source_file: str = Field(description="Knowledge base source filename (Markdown or PDF)")
+    section_header: str = Field(description="Section header or PDF page inside the document")
     bm25_rank: Optional[int] = Field(default=None, description="1-based BM25 rank (if in top-10)")
     faiss_rank: Optional[int] = Field(default=None, description="1-based FAISS rank (if in top-10)")
     rrf_score: float = Field(description="Reciprocal Rank Fusion score")
@@ -59,13 +60,117 @@ def _tokenize(text: str) -> List[str]:
     return re.findall(r"\b[a-zA-Z0-9_\-\.\+]+\b", text.lower())
 
 
+def _iter_kb_files(kb_path: Path) -> List[Path]:
+    return sorted(
+        p for p in kb_path.rglob("*")
+        if p.is_file() and p.suffix.lower() in {".md", ".pdf"}
+    )
+
+
 def _compute_kb_hash(kb_path: Path) -> str:
     hasher = hashlib.sha256()
     hasher.update(EMBEDDING_MODEL_NAME.encode("utf-8"))
-    for fp in sorted(kb_path.glob("*.md")):
-        hasher.update(fp.name.encode("utf-8"))
+    for fp in _iter_kb_files(kb_path):
+        rel_name = fp.relative_to(kb_path).as_posix()
+        hasher.update(rel_name.encode("utf-8"))
         hasher.update(fp.read_bytes())
     return hasher.hexdigest()
+
+
+def _clean_pdf_text(raw: str) -> str:
+    text = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", raw or "")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _chunk_text_with_overlap(
+    text: str, max_chars: int = 1200, overlap: int = 200
+) -> List[str]:
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: List[str] = []
+    start = 0
+    n = len(cleaned)
+    while start < n:
+        end = min(n, start + max_chars)
+        if end < n:
+            para_break = cleaned.rfind("\n\n", start + max_chars // 2, end)
+            sent_break = cleaned.rfind(". ", start + max_chars // 2, end)
+            space_break = cleaned.rfind(" ", start + max_chars // 2, end)
+            if para_break != -1:
+                end = para_break + 2
+            elif sent_break != -1:
+                end = sent_break + 2
+            elif space_break != -1:
+                end = space_break + 1
+        piece = cleaned[start:end].strip()
+        if len(piece) >= 80 or not chunks:
+            chunks.append(piece)
+        if end >= n:
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
+
+
+def _load_markdown_chunks(file_path: Path, rel_label: str) -> List[DocumentChunk]:
+    chunks: List[DocumentChunk] = []
+    content = file_path.read_text(encoding="utf-8")
+    sections = re.split(r"\n(?=## )", content.strip())
+    for idx, sec in enumerate(sections):
+        sec_clean = sec.strip()
+        if not sec_clean:
+            continue
+        lines = sec_clean.splitlines()
+        first_line = lines[0].strip()
+        if idx == 0 and first_line.startswith("# ") and not first_line.startswith("## "):
+            doc_title = first_line.lstrip("# ").strip()
+            body = "\n".join(lines[1:]).strip()
+            if not body:
+                continue
+            header = doc_title
+        else:
+            header = first_line.lstrip("# ").strip()
+            body = "\n".join(lines[1:]).strip()
+
+        full_text = f"Source: {rel_label} | Section: {header}\n{body}" if body else header
+        chunks.append(
+            DocumentChunk(
+                chunk_id=f"{rel_label}::sec_{idx}",
+                source_file=rel_label,
+                section_header=header,
+                text=full_text,
+            )
+        )
+    return chunks
+
+
+def _load_pdf_chunks(file_path: Path, rel_label: str) -> List[DocumentChunk]:
+    reader = PdfReader(str(file_path))
+    chunks: List[DocumentChunk] = []
+    for page_idx, page in enumerate(reader.pages, start=1):
+        raw_page = page.extract_text() or ""
+        cleaned_page = _clean_pdf_text(raw_page)
+        if len(cleaned_page) < 80:
+            continue
+        for c_idx, piece in enumerate(_chunk_text_with_overlap(cleaned_page)):
+            header = f"Page {page_idx}"
+            full_text = f"Source: {rel_label} | {header}\n{piece}"
+            chunks.append(
+                DocumentChunk(
+                    chunk_id=f"{rel_label}::p{page_idx}_c{c_idx}",
+                    source_file=rel_label,
+                    section_header=header,
+                    text=full_text,
+                )
+            )
+    if not chunks:
+        raise RuntimeError(f"PDF '{rel_label}' produced zero readable text chunks.")
+    return chunks
 
 
 def _load_and_chunk_knowledge_base(kb_path: Path) -> List[DocumentChunk]:
@@ -73,37 +178,15 @@ def _load_and_chunk_knowledge_base(kb_path: Path) -> List[DocumentChunk]:
         raise FileNotFoundError(f"Knowledge base directory not found: {kb_path}")
 
     chunks: List[DocumentChunk] = []
-    for file_path in sorted(kb_path.glob("*.md")):
-        content = file_path.read_text(encoding="utf-8")
-        doc_title = ""
-        sections = re.split(r"\n(?=## )", content.strip())
-        for idx, sec in enumerate(sections):
-            sec_clean = sec.strip()
-            if not sec_clean:
-                continue
-            lines = sec_clean.splitlines()
-            first_line = lines[0].strip()
-            if idx == 0 and first_line.startswith("# ") and not first_line.startswith("## "):
-                doc_title = first_line.lstrip("# ").strip()
-                body = "\n".join(lines[1:]).strip()
-                if not body:
-                    continue
-                header = doc_title
-            else:
-                header = first_line.lstrip("# ").strip()
-                body = "\n".join(lines[1:]).strip()
+    for file_path in _iter_kb_files(kb_path):
+        rel_label = file_path.relative_to(kb_path).as_posix()
+        if file_path.suffix.lower() == ".md":
+            chunks.extend(_load_markdown_chunks(file_path, rel_label))
+        elif file_path.suffix.lower() == ".pdf":
+            chunks.extend(_load_pdf_chunks(file_path, rel_label))
 
-            full_text = f"Source: {file_path.name} | Section: {header}\n{body}" if body else header
-            chunks.append(
-                DocumentChunk(
-                    chunk_id=f"{file_path.name}::sec_{idx}",
-                    source_file=file_path.name,
-                    section_header=header,
-                    text=full_text,
-                )
-            )
     if not chunks:
-        raise RuntimeError(f"No markdown chunks loaded from {kb_path}")
+        raise RuntimeError(f"No markdown or PDF chunks loaded from {kb_path}")
     return chunks
 
 
