@@ -53,7 +53,12 @@ def build_chat_llm(tier: str = "fast", temperature: float = 0.0) -> Tuple[ChatOp
             "X-Title": "Samsung Health AI Plus",
         }
         kwargs["extra_body"] = {
-            "reasoning": {"enabled": False}
+            "reasoning": {"enabled": False},
+            "models": [
+                model_name,
+                "particle-ai/particle-1:free",
+                "openrouter/free",
+            ],
         }
     return ChatOpenAI(model=model_name, **kwargs), model_name
 

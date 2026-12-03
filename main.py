@@ -276,7 +276,16 @@ try:
         else:
             prompt_with_history = req.query
 
-        result = agent.run(prompt_with_history)
+        try:
+            result = agent.run(prompt_with_history)
+        except Exception as exc:
+            msg = str(exc)
+            if "429" in msg or "RateLimitError" in type(exc).__name__:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Free AI provider is temporarily busy (rate limit 429). Please retry in a few seconds."
+                ) from exc
+            raise HTTPException(status_code=500, detail=f"AI Coach error: {msg[:240]}") from exc
         final_resp = result.get("final_response") or {}
         answer_text = final_resp.get("answer", "")
 
