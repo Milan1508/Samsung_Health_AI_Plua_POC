@@ -275,7 +275,7 @@
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <div class="flex items-baseline space-x-2">
             <span id="statSleepHours" class="text-3xl font-extrabold text-white">--</span>
-            <span class="text-xs text-slate-400">hrs actual sleep</span>
+            <span class="text-xs text-slate-400">actual sleep</span>
           </div>
           <span id="sleepGoalBadge" class="text-[11px] text-slate-400">Target: <strong class="text-violet-300">--</strong></span>
         </div>
@@ -306,7 +306,7 @@
             <div id="statSleepLatency" class="font-bold text-white">-- min</div>
           </div>
           <div class="oneui-subcard px-3 py-2">
-            <div class="text-[10px] text-slate-400">Physical / Mental</div>
+            <div class="text-[10px] text-slate-400">Recovery (Phys / Ment)</div>
             <div id="statSleepRecovery" class="font-bold text-violet-200">-- / --</div>
           </div>
         </div>
@@ -340,12 +340,15 @@
           </div>
           <div class="oneui-subcard p-3.5">
             <div class="text-[11px] text-slate-400">Daytime Stress</div>
-            <div class="text-xl font-extrabold text-amber-300 mt-1"><span id="statStressAvg">--</span> <span class="text-xs font-normal text-slate-400">/ 100</span></div>
+            <div class="text-xl font-extrabold text-amber-300 mt-1 flex items-center flex-wrap gap-1.5">
+              <span><span id="statStressAvg">--</span> <span class="text-xs font-normal text-slate-400">/ 100</span></span>
+              <span id="statStressTier" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">--</span>
+            </div>
             <div id="statStressAlerts" class="text-[10px] text-slate-400 mt-1">Alerts: -- (14d: --)</div>
           </div>
           <div class="oneui-subcard p-3.5">
             <div class="text-[11px] text-slate-400">Respiratory Rate</div>
-            <div class="text-xl font-extrabold text-cyan-300 mt-1"><span id="statRespRate">--</span> <span class="text-xs font-normal text-slate-400">br/m</span></div>
+            <div class="text-xl font-extrabold text-cyan-300 mt-1"><span id="statRespRate">--</span> <span class="text-xs font-normal text-slate-400">breaths/min</span></div>
           </div>
           <div class="oneui-subcard p-3.5">
             <div class="text-[11px] text-slate-400">Skin Temp Delta</div>
@@ -703,6 +706,33 @@
       return map[cat] || 'bg-slate-800 text-slate-300 border-white/10';
     }
 
+    function formatDuration(minutes) {
+      if (minutes == null || Number.isNaN(Number(minutes))) return '--';
+      const totalMins = Math.max(0, Math.round(Number(minutes)));
+      const hrs = Math.floor(totalMins / 60);
+      const mins = totalMins % 60;
+      if (hrs === 0) return `${mins}m`;
+      return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+    }
+
+    function formatStageText(minutes, totalStageMinutes) {
+      const dur = formatDuration(minutes);
+      if (!totalStageMinutes || totalStageMinutes <= 0 || minutes == null) return dur;
+      const pct = Math.round((Number(minutes) / totalStageMinutes) * 100);
+      return `${dur} (${pct}%)`;
+    }
+
+    function getStressTier(score) {
+      if (score == null || Number.isNaN(Number(score))) {
+        return { label: '--', cls: 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300' };
+      }
+      const val = Number(score);
+      if (val < 30) return { label: 'Relaxed', cls: 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300' };
+      if (val < 55) return { label: 'Normal', cls: 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300' };
+      if (val < 75) return { label: 'Elevated', cls: 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300' };
+      return { label: 'High', cls: 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300' };
+    }
+
     function renderSchedule(schedule) {
       const container = document.getElementById('scheduleTimeline');
       if (!schedule || schedule.length === 0) {
@@ -736,7 +766,7 @@
             <div class="text-[11px] text-slate-400">${escapeHtml(w.start_time_ist.slice(0, 16))} IST</div>
           </div>
           <div class="text-right">
-            <div class="text-xs font-bold text-emerald-300">${w.duration_min} min &bull; ${w.calories} kcal</div>
+            <div class="text-xs font-bold text-emerald-300">${formatDuration(w.duration_min)} &bull; ${Math.round(w.calories || 0)} kcal</div>
             <div class="text-[11px] text-slate-400">Avg HR ${w.mean_hr} bpm${w.vo2_max > 0 ? ' &bull; VO2 ' + w.vo2_max : ''}</div>
           </div>
         </div>
@@ -785,8 +815,11 @@
         document.getElementById('statReadinessTier').innerText = tierShort;
         document.getElementById('statReadinessScore').innerText = `${rd.readiness_score ?? '--'} / 100`;
         document.getElementById('statEnergyBudget').innerText = `~${rd.energy_budget_kcal ?? '--'} kcal`;
+        const sleepHrsRaw = sl.actual_sleep_hours ?? sl.total_sleep_hours;
+        const sleepMinsTotal = sleepHrsRaw != null ? Math.round(Number(sleepHrsRaw) * 60) : null;
+        const stressTier = getStressTier(sc.stress_avg);
         document.getElementById('energySummaryLine').innerText =
-          `Sleep ${sl.actual_sleep_hours ?? sl.total_sleep_hours ?? '--'}h, HRV ${hrv.hrv_rmssd_ms ?? '--'} ms, and daytime stress ${sc.stress_avg ?? '--'}/100 (${rd.ans_balance || 'Balanced'}).`;
+          `Sleep ${formatDuration(sleepMinsTotal)}, HRV ${hrv.hrv_rmssd_ms ?? '--'} ms, and daytime stress ${sc.stress_avg ?? '--'}/100 (${stressTier.label}).`;
 
         // Daily Activity Card
         const steps = off.step_count > 500 ? off.step_count : (off.prev_day_steps || off.step_count || 0);
@@ -806,12 +839,12 @@
 
         document.getElementById('vo2Badge').innerText = `VO2 Max: ${wk.latest_vo2_max ?? '--'}`;
         document.getElementById('statWorkoutCount').innerText = wk.total_workouts_14d ?? 0;
-        document.getElementById('statWorkoutMins').innerText = `${wk.total_minutes_14d ?? 0} min • ${wk.total_calories_14d ?? 0} kcal`;
+        document.getElementById('statWorkoutMins').innerText = `${formatDuration(wk.total_minutes_14d ?? 0)} • ${Math.round(wk.total_calories_14d ?? 0).toLocaleString()} kcal`;
         document.getElementById('statTrainingGoal').innerText = `Prev day burn: ${off.prev_day_active_calories ?? 0} kcal`;
 
         // Sleep Card
         document.getElementById('statSleepScore').innerText = `Score ${sl.sleep_score ?? '--'}`;
-        document.getElementById('statSleepHours').innerText = sl.actual_sleep_hours ?? sl.total_sleep_hours ?? '--';
+        document.getElementById('statSleepHours').innerText = formatDuration(sleepMinsTotal);
         const bed = sl.bedtime_ist ? sl.bedtime_ist.slice(11, 16) : '--';
         const wake = sl.waketime_ist ? sl.waketime_ist.slice(11, 16) : '--';
         document.getElementById('sleepWindowIst').innerText = `${bed} → ${wake} IST`;
@@ -821,18 +854,21 @@
         const rem = Number(sl.rem_sleep_min || 0);
         const light = Number(sl.light_sleep_min || 0);
         const awake = Number(sl.awake_sleep_min || 0);
-        const totStages = Math.max(1, deep + rem + light + awake);
+        const totStagesRaw = deep + rem + light + awake;
+        const totStages = Math.max(1, totStagesRaw);
         document.getElementById('barDeep').style.width = `${(deep / totStages) * 100}%`;
         document.getElementById('barRem').style.width = `${(rem / totStages) * 100}%`;
         document.getElementById('barLight').style.width = `${(light / totStages) * 100}%`;
         document.getElementById('barAwake').style.width = `${(awake / totStages) * 100}%`;
-        document.getElementById('statDeepSleep').innerText = `${deep}m`;
-        document.getElementById('statRemSleep').innerText = `${rem}m`;
-        document.getElementById('statLightSleep').innerText = `${light}m`;
-        document.getElementById('statAwakeSleep').innerText = `${awake}m`;
+        document.getElementById('statDeepSleep').innerText = formatStageText(deep, totStagesRaw);
+        document.getElementById('statRemSleep').innerText = formatStageText(rem, totStagesRaw);
+        document.getElementById('statLightSleep').innerText = formatStageText(light, totStagesRaw);
+        document.getElementById('statAwakeSleep').innerText = formatStageText(awake, totStagesRaw);
         document.getElementById('statSleepEff').innerText = `${sl.efficiency ?? '--'}%`;
-        document.getElementById('statSleepLatency').innerText = `${sl.sleep_latency_min ?? '--'} min`;
-        document.getElementById('statSleepRecovery').innerText = `${sl.physical_recovery ?? '--'} / ${sl.mental_recovery ?? '--'}`;
+        document.getElementById('statSleepLatency').innerText = formatDuration(sl.sleep_latency_min);
+        const physRec = sl.physical_recovery != null ? Math.round(sl.physical_recovery) : '--';
+        const mentRec = sl.mental_recovery != null ? Math.round(sl.mental_recovery) : '--';
+        document.getElementById('statSleepRecovery').innerText = `${physRec} / ${mentRec}`;
 
         // Vitals & Stress Card
         document.getElementById('statAnsBalance').innerText = rd.ans_balance || 'Balanced';
@@ -841,6 +877,11 @@
         document.getElementById('statRestingHr').innerText = hrv.resting_hr_bpm ?? '--';
         document.getElementById('statDayHr').innerText = `Day avg: ${sc.hr_avg_bpm ?? '--'} bpm`;
         document.getElementById('statStressAvg').innerText = sc.stress_avg ?? '--';
+        const tierBadgeEl = document.getElementById('statStressTier');
+        if (tierBadgeEl) {
+          tierBadgeEl.innerText = stressTier.label;
+          tierBadgeEl.className = stressTier.cls;
+        }
         document.getElementById('statStressAlerts').innerText = `Alerts: ${sc.alerted_stress_count ?? 0} (7d: ${sc.period_alerted_stress ?? 0})`;
         document.getElementById('statRespRate').innerText = sc.resp_rate_avg ?? '--';
         const tempVal = Number(off.skin_temp_delta_c || 0);
@@ -1019,7 +1060,7 @@
       const box = document.getElementById('chatMessages');
       const el = document.createElement('div');
       el.className = 'flex justify-end';
-      el.innerHTML = `<div class="max-w-[85%] bg-emerald-600/25 border border-emerald-400/30 text-white text-xs sm:text-sm px-4 py-2.5 rounded-2xl rounded-br-sm">${escapeHtml(text)}</div>`;
+      el.innerHTML = `<div class="max-w-[85%] bg-emerald-600/25 border border-emerald-400/30 text-white text-xs sm:text-sm px-4 py-2.5 rounded-2xl rounded-br-sm whitespace-pre-wrap">${escapeHtml(text)}</div>`;
       box.appendChild(el);
       box.scrollTop = box.scrollHeight;
     }
